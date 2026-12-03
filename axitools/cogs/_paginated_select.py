@@ -200,11 +200,11 @@ class PaginatedSelectView(discord.ui.View):
 class _PaginatedSelect(discord.ui.Select):
     def __init__(self, view: PaginatedSelectView) -> None:
         super().__init__(placeholder="", options=[], min_values=1, max_values=1)
-        self._parent = view
+        self._owner = view
 
     async def callback(self, interaction: discord.Interaction) -> None:  # pragma: no cover - UI glue
         value = self.values[0]
-        result = self._parent._on_select(value, interaction)
+        result = self._owner._on_select(value, interaction)
         if hasattr(result, "__await__"):
             await result
 
@@ -213,8 +213,8 @@ class _PaginatedPageButton(discord.ui.Button):
     def __init__(self, view: PaginatedSelectView, step: int) -> None:
         label = "Previous" if step < 0 else "Next"
         super().__init__(style=discord.ButtonStyle.secondary, label=label)
-        self._parent = view
+        self._owner = view
         self._step = step
 
     async def callback(self, interaction: discord.Interaction) -> None:  # pragma: no cover - UI glue
-        await self._parent.change_page(interaction, self._step)
+        await self._owner.change_page(interaction, self._step)
