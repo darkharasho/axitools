@@ -104,6 +104,8 @@ Self-hosting: set `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `AXITOOLS_MCP_UR
 
 Sign a user out (revokes all their tokens): `python -m axitools.mcp revoke-user <discord_user_id>`
 
+Sign-out ends the user's current sessions; it is not a ban, and they can sign in again. To block someone, use the access denylist. `AXITOOLS_DATA_DIR` must match the bot's, or the command looks at the wrong database (it prints the path it uses and refuses if there is no `mcp_auth.sqlite` there).
+
 ## Project structure
 
 ```

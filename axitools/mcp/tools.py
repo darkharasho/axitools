@@ -6,6 +6,7 @@ and a single content-free log line.
 """
 from __future__ import annotations
 
+import functools
 import logging
 from typing import Any
 
@@ -15,6 +16,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp_types import ToolAnnotations
 
 from axitools.api import server as rest
+from axitools.api.bridge_worker import RateLimiter
 from axitools.api.discord_actions import ACTIONS, audit_source, registry_listing
 from axitools.mcp.access import UNAVAILABLE, manageable_guilds, require_manager
 from axitools.mcp.rest_bridge import call_route
@@ -93,8 +95,21 @@ def _shape(status: int, body: Any) -> Result:
     return {"error": body if body is not None else "request failed", "status": status}
 
 
+def _safe(value: Any) -> Any:
+    """Make a caller-supplied value safe for a single log line."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 24:
+        return value
+    if value == "-":
+        return value
+    return "invalid"
+
+
 def _log_call(tool: str, user: Any, guild: Any, status: Any) -> None:
-    log.info("mcp tool=%s user=%s guild=%s status=%s", tool, user, guild, status)
+    log.info(
+        "mcp tool=%s user=%s guild=%s status=%s", tool, _safe(user), _safe(guild), status
+    )
 
 
 def _user_or_dash() -> Any:
@@ -146,23 +161,43 @@ async def _scoped(
         _log_call(tool, user_id, guild_id, status)
 
 
+# Per signed-in user: 60 calls a minute, burst of 30.
+RATE_LIMITED = {"error": "rate_limited", "status": 429}
+
+
 def register_tools(mcp: MCPServer, bot) -> None:
     registered: set[str] = set()
+    limiter = RateLimiter(rate_per_minute=60, burst=30)
 
     def tool(name: str, description: str):
         handler_name, hint = TOOL_TABLE[name]
         registered.add(name)
-        return mcp.tool(
+        register = mcp.tool(
             name=name,
             description=f"{description} Ids are strings.",
             annotations=_annotations(hint),
         )
 
+        def decorate(fn):
+            @functools.wraps(fn)
+            async def limited(*args, **kwargs):
+                user_id = _user_or_dash()
+                # Not counted until the user is known; unauthenticated calls
+                # are refused further down.
+                if user_id != "-" and limiter.check(str(user_id)) is not None:
+                    _log_call(name, user_id, "-", "rate_limited")
+                    return RATE_LIMITED
+                return await fn(*args, **kwargs)
+
+            return register(limited)
+
+        return decorate
+
     def run(name: str, guild_id: str, **kw):
         return _scoped(bot, name, guild_id, TOOL_TABLE[name][0], **kw)
 
     @tool("list_servers", "List the Discord servers you can manage with AxiTools. Call this first to get server ids.")
-    async def list_servers() -> list[dict]:
+    async def list_servers() -> list[dict] | dict:
         user_id = _user_or_dash()
         try:
             if user_id == "-":
@@ -358,7 +393,7 @@ def register_tools(mcp: MCPServer, bot) -> None:
         )
 
     @tool("discord_actions_list", "List the Discord actions available to discord_action and discord_action_destructive.")
-    async def discord_actions_list() -> list[dict]:
+    async def discord_actions_list() -> list[dict] | dict:
         _log_call("discord_actions_list", _user_or_dash(), "-", "ok")
         return registry_listing()
 

@@ -1,3 +1,4 @@
+import json
 import time
 
 from axitools.db_key import resolve_db_key
@@ -119,3 +120,47 @@ def test_cli_revoke_user(tmp_path, monkeypatch, capsys):
     assert "Signed out 2 token(s)." in capsys.readouterr().out
     assert store.get_token("t1", "access") is None
     assert main(["revoke-user", "x"]) == 2
+
+
+def test_cli_missing_db_refuses_and_creates_nothing(tmp_path, monkeypatch, capsys):
+    from axitools.mcp.__main__ import main
+
+    monkeypatch.setenv("AXITOOLS_DATA_DIR", str(tmp_path))
+    assert main(["revoke-user", "7"]) == 1
+    out = capsys.readouterr().out
+    assert str(tmp_path / "mcp_auth.sqlite") in out
+    assert not (tmp_path / "mcp_auth.sqlite").exists()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_cli_rejects_non_ascii_digits(tmp_path, monkeypatch):
+    from axitools.mcp.__main__ import main
+
+    monkeypatch.setenv("AXITOOLS_DATA_DIR", str(tmp_path))
+    assert main(["revoke-user", "\u0667"]) == 2
+
+
+def test_revoke_user_deletes_that_users_codes(tmp_path):
+    store = McpAuthStore(tmp_path)
+    store.put_code("mine", json.dumps({"subject": "7", "client_id": "c"}), _far())
+    store.put_code("theirs", json.dumps({"subject": "8", "client_id": "c"}), _far())
+    store.revoke_user(7)
+    assert store.get_code("mine") is None
+    assert store.get_code("theirs") is not None
+
+
+def test_purge_removes_only_idle_old_clients(tmp_path):
+    store = McpAuthStore(tmp_path)
+    for cid in ("idle", "fresh", "with_token", "with_code", "with_pending"):
+        store.save_client(cid, "{}")
+    old = time.time() - 31 * 24 * 3600
+    with connect_encrypted(tmp_path / "mcp_auth.sqlite", resolve_db_key()) as conn:
+        conn.execute("UPDATE mcp_clients SET created_at = ? WHERE client_id != 'fresh'", (old,))
+        conn.commit()
+    store.put_token("t", "access", 1, "with_token", "[]", _far())
+    store.put_code("cd", json.dumps({"client_id": "with_code"}), _far())
+    store.put_pending("st", json.dumps({"client_id": "with_pending"}), _far())
+    store.purge_expired()
+    assert store.get_client("idle") is None
+    for cid in ("fresh", "with_token", "with_code", "with_pending"):
+        assert store.get_client(cid) == "{}", cid

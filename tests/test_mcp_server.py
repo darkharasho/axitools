@@ -223,6 +223,30 @@ def test_full_flow_reaches_tools(app, mock_aioresponse):
         ]
 
 
+def _mcp_status(client, access) -> int:
+    return client.post(
+        "/mcp", headers={**MCP_HEADERS, "Authorization": f"Bearer {access}"}, json=INITIALIZE
+    ).status_code
+
+
+def test_token_revoked_by_revoke_user_gets_401(app, tmp_path, mock_aioresponse):
+    with http(app) as client:
+        access = _sign_in(client, mock_aioresponse)
+        assert _mcp_status(client, access) == 200
+        assert McpAuthStore(tmp_path).revoke_user(USER) >= 1
+        assert _mcp_status(client, access) == 401
+
+
+def test_token_revoked_via_revoke_endpoint_gets_401(app, tmp_path, mock_aioresponse):
+    with http(app) as client:
+        access = _sign_in(client, mock_aioresponse)
+        assert _mcp_status(client, access) == 200
+        client_id = McpAuthStore(tmp_path).get_token(access, "access").client_id
+        resp = client.post("/revoke", data={"token": access, "client_id": client_id, "client_secret": ""})
+        assert resp.status_code == 200
+        assert _mcp_status(client, access) == 401
+
+
 def test_foreign_resource_refused(app):
     """A client asking for a token for some other resource is refused at /authorize."""
     with http(app) as client:

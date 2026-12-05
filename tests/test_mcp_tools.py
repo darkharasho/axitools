@@ -245,3 +245,38 @@ async def test_redirect_logs_one_line(mcp, caplog):
         await mcp.call_tool("discord_action", {"guild_id": str(MANAGED), "action": bad})
     (line,) = _lines(caplog)
     assert line == f"mcp tool=discord_action user={USER} guild={MANAGED} status=redirect"
+
+
+async def test_guild_id_is_sanitised_in_logs(mcp, caplog):
+    with caplog.at_level(logging.INFO):
+        await mcp.call_tool("builds_list", {"guild_id": "1\nmcp tool=forged user=1 guild=2 status=ok"})
+        await mcp.call_tool("builds_list", {"guild_id": str(MANAGED)})
+    assert "forged" not in caplog.text
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("mcp tool=")]
+    assert all("\n" not in line for line in lines)
+    assert f"guild=invalid" in lines[0]
+    assert f"guild={MANAGED}" in lines[1]
+
+
+async def test_rate_limited_per_user(mcp, caplog):
+    with caplog.at_level(logging.INFO):
+        results = [await mcp.call_tool("builds_list", {"guild_id": str(MANAGED)}) for _ in range(31)]
+    assert payload(results[29]) == []
+    assert payload(results[30]) == {"error": "rate_limited", "status": 429}
+    assert "status=rate_limited" in caplog.text
+    # List-typed tools degrade to the same error shape.
+    limited = await mcp.call_tool("list_servers", {})
+    assert payload(limited) == {"error": "rate_limited", "status": 429}
+
+
+async def test_unknown_user_not_counted(tmp_path, monkeypatch):
+    def nobody():
+        raise PermissionError("not signed in")
+
+    monkeypatch.setattr(tools, "current_user_id", nobody)
+    server = MCPServer("AxiTools")
+    tools.register_tools(server, FakeBot(tmp_path))
+    for _ in range(40):
+        assert payload(await server.call_tool("builds_list", {"guild_id": str(MANAGED)})) == "Unavailable."
+    monkeypatch.setattr(tools, "current_user_id", lambda: USER)
+    assert payload(await server.call_tool("builds_list", {"guild_id": str(MANAGED)})) == []

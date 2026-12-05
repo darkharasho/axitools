@@ -13,6 +13,9 @@ from axitools.db_key import resolve_db_key
 from axitools.storage import connect_encrypted
 
 
+CLIENT_RETENTION_SECONDS = 30 * 24 * 3600
+
+
 def _hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
@@ -200,13 +203,41 @@ class McpAuthStore:
             return cursor.rowcount > 0
 
     def revoke_user(self, user_id: int) -> int:
+        """Delete the user's tokens and unused codes; returns the token count."""
         with self._connect() as connection:
-            return connection.execute(
+            count = connection.execute(
                 "DELETE FROM mcp_tokens WHERE user_id = ?", (int(user_id),)
             ).rowcount
+            # Codes keep the Discord subject in their JSON payload.
+            for code_hash, data_json in connection.execute(
+                "SELECT code_hash, data_json FROM mcp_codes"
+            ).fetchall():
+                try:
+                    subject = json.loads(data_json).get("subject")
+                except (ValueError, AttributeError):
+                    continue
+                if str(subject) == str(int(user_id)):
+                    connection.execute("DELETE FROM mcp_codes WHERE code_hash = ?", (code_hash,))
+            return count
 
     def purge_expired(self, now: Optional[float] = None) -> None:
         cutoff = time.time() if now is None else now
         with self._connect() as connection:
             for table in ("mcp_pending", "mcp_codes", "mcp_tokens"):
                 connection.execute(f"DELETE FROM {table} WHERE expires_at <= ?", (cutoff,))
+            # Registered clients with no tokens, pending authorizations or codes
+            # (those are purged above), older than 30 days.
+            in_use = {row[0] for row in connection.execute("SELECT client_id FROM mcp_tokens")}
+            for table in ("mcp_pending", "mcp_codes"):
+                for row in connection.execute(f"SELECT data_json FROM {table}"):
+                    try:
+                        in_use.add(json.loads(row[0]).get("client_id"))
+                    except (ValueError, AttributeError):
+                        continue
+            old = connection.execute(
+                "SELECT client_id FROM mcp_clients WHERE created_at <= ?",
+                (cutoff - CLIENT_RETENTION_SECONDS,),
+            ).fetchall()
+            for row in old:
+                if row[0] not in in_use:
+                    connection.execute("DELETE FROM mcp_clients WHERE client_id = ?", (row[0],))

@@ -55,7 +55,10 @@ def audit_reason(reason: str | None, action: str) -> str:
     """Audit-log attribution for every API-originated Discord change."""
     source = audit_source.get()
     if source:
-        return f"{reason or action} (via {source})"[:_MAX_AUDIT_REASON]
+        # Cut the reason body, never the attribution suffix.
+        suffix = f" (via {source})"[:_MAX_AUDIT_REASON]
+        body = (reason or action)[: _MAX_AUDIT_REASON - len(suffix)]
+        return body + suffix
     return f"AxiVale: {reason or action}"[:_MAX_AUDIT_REASON]
 
 

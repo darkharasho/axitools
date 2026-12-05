@@ -23,3 +23,13 @@ def test_truncated_to_discord_limit():
         assert len(da.audit_reason("x" * 600, "a")) == 512
     finally:
         da.audit_source.reset(token)
+
+def test_long_reason_keeps_via_suffix():
+    source = "AxiTools MCP for bob 1"
+    token = da.audit_source.set(source)
+    try:
+        out = da.audit_reason("x" * 600, "a")
+    finally:
+        da.audit_source.reset(token)
+    assert len(out) == 512
+    assert out.endswith(f" (via {source})")
