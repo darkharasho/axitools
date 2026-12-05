@@ -1,6 +1,7 @@
 """Encrypted SQLite persistence for the MCP server's OAuth state."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import time
@@ -36,8 +37,17 @@ class McpAuthStore:
         self._key = key or resolve_db_key()
         self._ensure_schema()
 
+    @contextlib.contextmanager
     def _connect(self):
-        return connect_encrypted(self.path, self._key)
+        connection = connect_encrypted(self.path, self._key)
+        try:
+            yield connection
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
 
     def _ensure_schema(self) -> None:
         with self._connect() as connection:
@@ -127,9 +137,11 @@ class McpAuthStore:
             return None
         return row["data_json"]
 
-    def delete_code(self, code: str) -> None:
+    def delete_code(self, code: str) -> bool:
+        """Delete the code; True only if a row was actually removed."""
         with self._connect() as connection:
-            connection.execute("DELETE FROM mcp_codes WHERE code_hash = ?", (_hash(code),))
+            cursor = connection.execute("DELETE FROM mcp_codes WHERE code_hash = ?", (_hash(code),))
+            return cursor.rowcount > 0
 
     # Tokens ---------------------------------------------------------------
     def put_token(
@@ -171,9 +183,11 @@ class McpAuthStore:
             expires_at=float(row["expires_at"]),
         )
 
-    def delete_token(self, token: str) -> None:
+    def delete_token(self, token: str) -> bool:
+        """Delete the token; True only if a row was actually removed."""
         with self._connect() as connection:
-            connection.execute("DELETE FROM mcp_tokens WHERE token_hash = ?", (_hash(token),))
+            cursor = connection.execute("DELETE FROM mcp_tokens WHERE token_hash = ?", (_hash(token),))
+            return cursor.rowcount > 0
 
     def revoke_user(self, user_id: int) -> int:
         with self._connect() as connection:

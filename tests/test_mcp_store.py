@@ -78,3 +78,19 @@ def test_clients_delete_and_purge(tmp_path):
         assert conn.execute("SELECT COUNT(*) FROM mcp_codes").fetchone()[0] == 0
     store.delete_token("b")
     assert store.get_token("b", "access") is None
+
+
+def test_delete_token_and_code_report_removal(tmp_path):
+    store = McpAuthStore(tmp_path)
+    store.put_token("t", "refresh", 1, "c", "[]", _far())
+    assert store.delete_token("t") is True
+    assert store.delete_token("t") is False
+    store.put_code("cd", "{}", _far())
+    assert store.delete_code("cd") is True
+    assert store.delete_code("cd") is False
+
+
+def test_expired_refresh_token_returns_none(tmp_path):
+    store = McpAuthStore(tmp_path)
+    store.put_token("r", "refresh", 1, "c", "[]", time.time() - 1)
+    assert store.get_token("r", "refresh") is None
