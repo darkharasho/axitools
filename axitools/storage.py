@@ -2377,6 +2377,25 @@ class StorageManager:
         self._write_json(path, serialized)
 
     # ------------------------------------------------------------------
+    # Panels
+    # ------------------------------------------------------------------
+    def get_panels(self, guild_id: int) -> List[Dict[str, Any]]:
+        path = self._guild_path(guild_id) / "panels.json"
+        payload = self._read_json(path, [])
+        if not isinstance(payload, list):
+            return []
+        return [item for item in payload if isinstance(item, dict)]
+
+    def save_panels(self, guild_id: int, panels: List[Dict[str, Any]]) -> None:
+        path = self._guild_path(guild_id) / "panels.json"
+        self._write_json(path, list(panels))
+
+    def panel_assets_dir(self, guild_id: int) -> Path:
+        assets = self._guild_path(guild_id) / "panel_assets"
+        assets.mkdir(exist_ok=True)
+        return assets
+
+    # ------------------------------------------------------------------
     # ArcDPS updates
     # ------------------------------------------------------------------
     def get_arcdps_status(self, guild_id: int) -> Optional[ArcDpsStatus]:
