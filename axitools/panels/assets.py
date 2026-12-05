@@ -152,5 +152,7 @@ class AssetStore:
         if not self.root.is_dir():
             return
         for entry in self.root.iterdir():
+            if entry.name.startswith(".tmp-"):
+                continue  # a save() in flight owns it
             if entry.is_file() and entry.name not in keep:
                 entry.unlink(missing_ok=True)

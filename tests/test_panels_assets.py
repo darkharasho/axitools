@@ -91,6 +91,15 @@ def test_store_gc_leaves_no_temp_files(tmp_path):
     assert [p.name for p in tmp_path.iterdir()] == [store.save(PNG)]
 
 
+def test_store_gc_keeps_in_flight_temp_files(tmp_path):
+    store = AssetStore(tmp_path)
+    tmp = tmp_path / ".tmp-abc123"
+    tmp.write_bytes(b"partial")
+    stale = store.save(PNG)
+    store.gc(set())
+    assert tmp.exists() and not store.exists(stale)
+
+
 @pytest.mark.parametrize("name", [
     "../panels.json", "a.png", "0" * 32 + ".svg", "0" * 32 + ".png\n", "0" * 31 + ".png",
     "../" + "0" * 32 + ".png", "A" * 32 + ".png",
