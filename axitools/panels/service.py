@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import re
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Callable
@@ -28,6 +29,44 @@ def get_service(bot) -> "PanelService":
         svc = PanelService(bot)
         bot.panel_service = svc
     return svc
+
+
+_LINK_RE = re.compile(
+    r"^https?://(?:(?:ptb|canary)\.)?(?:discord|discordapp)\.com/channels/(\d+)/(\d+)/(\d+)/?(?:[?#].*)?$",
+    re.I)
+
+
+def parse_message_link(link: str) -> tuple[int, int, int]:
+    """Return (guild_id, channel_id, message_id) from a Discord message link."""
+    m = _LINK_RE.match(link.strip()) if isinstance(link, str) else None
+    if not m:
+        raise PanelError("that is not a Discord message link "
+                         "(expected https://discord.com/channels/<server>/<channel>/<message>)")
+    guild_id, channel_id, message_id = (int(g) for g in m.groups())
+    return guild_id, channel_id, message_id
+
+
+def _plural(n: int, noun: str) -> str:
+    return f"{n} {noun}" + ("" if n == 1 else "s")
+
+
+def _embed_for_import(data: dict) -> dict:
+    """Reduce a Discord embed dict to what normalise_embed accepts.
+
+    Discord adds proxy urls, sizes, timestamp and similar bookkeeping; those are dropped.
+    """
+    out = {k: data[k] for k in ("title", "description", "url", "color", "fields") if k in data}
+    for key in ("thumbnail", "image"):
+        if (data.get(key) or {}).get("url"):
+            out[key] = {"url": data[key]["url"]}
+    author = data.get("author")
+    if author:
+        a = {k: author[k] for k in ("name", "url", "icon_url") if author.get(k)}
+        out["author"] = a
+    footer = data.get("footer")
+    if footer and footer.get("text"):
+        out["footer"] = {"text": footer["text"]}
+    return out
 
 
 def _parse_id(value, label: str) -> int:
@@ -199,6 +238,72 @@ class PanelService:
             return new
 
         return await self._commit(guild_id, name, mutate)
+
+    async def import_message(self, guild_id: int, name: str, *, message_link: str | None = None,
+                             channel_id: int | None = None, message_id: int | None = None,
+                             target_channel_id: int | None = None) -> dict:
+        """Copy an existing message into a new panel posted by the bot. The source is left alone."""
+        name = validate_name(name)
+        if message_link:
+            link_guild, channel_id, message_id = parse_message_link(message_link)
+            if link_guild != guild_id:
+                raise PanelError("that message is in another server")
+        elif channel_id is None or message_id is None:
+            raise PanelError("give a message_link, or both channel_id and message_id")
+        else:
+            channel_id = _parse_id(channel_id, "channel_id")
+            message_id = _parse_id(message_id, "message_id")
+        if target_channel_id is not None:
+            target_channel_id = _parse_id(target_channel_id, "target_channel_id")
+        if self._find(guild_id, name) is not None:
+            raise PanelError(f"a panel named {name} already exists", 409)
+
+        guild = self._guild(guild_id)
+        source_channel = guild.get_channel_or_thread(channel_id)
+        if source_channel is None:
+            raise PanelError(f"channel {channel_id} was not found in this server", 404)
+        try:
+            source = await source_channel.fetch_message(message_id)
+        except discord.NotFound:
+            raise PanelError("that message was not found", 404) from None
+        except discord.Forbidden:
+            raise PanelError("the bot can't read that message", 403) from None
+        except discord.HTTPException as exc:
+            raise PanelError(f"Discord would not return that message: {exc.text}", 502) from None
+
+        content = source.content or ""
+        embeds, other_embeds = [], 0
+        for embed in source.embeds or []:
+            if embed.type == "rich":
+                embeds.append(_embed_for_import(embed.to_dict()))
+            else:
+                other_embeds += 1
+        buttons = sum(len(getattr(row, "children", None) or [None]) for row in source.components or [])
+        stickers = len(source.stickers or [])
+        attachments = len(source.attachments or [])
+        dropped = []
+        if buttons:
+            dropped.append(f"{buttons} buttons/menus")
+        if stickers:
+            dropped.append(_plural(stickers, "sticker"))
+        if getattr(source, "poll", None):
+            dropped.append("poll")
+        if other_embeds:
+            dropped.append(_plural(other_embeds, "non-rich embed"))
+        if attachments:
+            dropped.append(_plural(attachments, "attachment"))
+
+        def mutate(old: dict | None) -> dict:
+            if old is not None:
+                raise PanelError(f"a panel named {name} already exists", 409)
+            # A copy should look like the original, so no "last updated" footer is added.
+            body = {"content": content, "embeds": embeds, "last_updated_footer": False}
+            return {**normalise_custom(body), "kind": "custom"}
+
+        result = await self._commit(guild_id, name, mutate,
+                                    create_channel_id=target_channel_id or channel_id)
+        result["dropped"] = dropped
+        return result
 
     async def _commit(self, guild_id: int, name: str, mutate: Callable[[dict | None], dict], *,
                       create_channel_id: int | None = None, touch: bool = True,
