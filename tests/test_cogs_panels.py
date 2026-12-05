@@ -197,3 +197,24 @@ async def test_groups_require_manage_server(cog):
     for group in (cog.panel, cog.schedule):
         assert group.guild_only is True
         assert group.default_permissions.manage_guild is True
+
+
+async def test_dst_loop_survives_schedule_panels_error(cog, fake_service, caplog):
+    def boom():
+        raise RuntimeError("storage down")
+
+    fake_service.schedule_panels = boom
+    await cog._dst_check.coro(cog)
+    assert "could not list schedule panels" in caplog.text
+
+
+async def test_edit_modal_unexpected_error_sends_generic_followup(cog, interaction, fake_service):
+    async def boom(*a, **k):
+        raise RuntimeError("db exploded")
+
+    fake_service.upsert = boom
+    interaction.response.is_done = MagicMock(return_value=True)
+    modal = PanelEditModal(cog, "rules", {"kind": "custom", "content": "hi", "embeds": []})
+    await modal.on_submit(interaction)
+    assert "went wrong" in last_followup(interaction)
+    assert interaction.followup.send.await_args.kwargs["ephemeral"] is True

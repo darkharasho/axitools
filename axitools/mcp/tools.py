@@ -477,7 +477,7 @@ def register_tools(mcp: MCPServer, bot) -> None:
             query={"keep_message": "1" if keep_message else None},
         )
 
-    @tool("schedule_set", "Set the schedule of the panel `name` (turning it into a schedule panel)." + _SCHEDULE)
+    @tool("schedule_set", "Create or update the schedule panel `name`. Fails if `name` is an existing custom panel; creating one needs channel_id, title and timezone." + _SCHEDULE)
     async def schedule_set(guild_id: str, name: str, schedule: dict) -> Result:
         return await run("schedule_set", guild_id, path={"name": name}, body=schedule)
 

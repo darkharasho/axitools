@@ -142,3 +142,14 @@ async def test_pinned_resolver_never_does_its_own_lookup():
 async def test_fetch_bad_url_is_panel_error():
     with pytest.raises(PanelError):
         await fetch_image("http://[::1/a.png")
+
+
+@pytest.mark.parametrize("addr", ["100.64.0.1", "100.100.1.1", "::ffff:100.64.0.1"])
+def test_blocked_covers_cgnat(addr):
+    from axitools.panels.assets import _blocked
+    assert _blocked(addr)
+
+
+def test_blocked_allows_public():
+    from axitools.panels.assets import _blocked
+    assert not _blocked("93.184.216.34")

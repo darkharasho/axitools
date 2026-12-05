@@ -70,8 +70,27 @@ class PanelEditModal(discord.ui.Modal):
                 first.pop(key, None)
         embeds[0] = first
         body = {"content": self.content_input.value, "embeds": [e for e in embeds if e]}
-        await self.cog._run(interaction, lambda svc, gid: svc.upsert(gid, self.panel_name, body),
-                            "Updated", defer=False, check=False)
+        try:
+            await self.cog._run(interaction, lambda svc, gid: svc.upsert(gid, self.panel_name, body),
+                                "Updated", defer=False, check=False)
+        except Exception:
+            LOGGER.exception("panel edit modal failed for %s", self.panel_name)
+            await self._send_generic_error(interaction)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        LOGGER.error("panel edit modal error for %s", self.panel_name, exc_info=error)
+        await self._send_generic_error(interaction)
+
+    @staticmethod
+    async def _send_generic_error(interaction: discord.Interaction) -> None:
+        message = "Something went wrong updating the panel. Try again later."
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(message, ephemeral=True)
+            else:
+                await interaction.response.send_message(message, ephemeral=True)
+        except Exception:
+            LOGGER.exception("could not report panel edit modal failure")
 
 
 class PanelsCog(commands.Cog):
@@ -299,8 +318,13 @@ class PanelsCog(commands.Cog):
 
     @tasks.loop(time=dt.time(hour=10, tzinfo=dt.timezone.utc))
     async def _dst_check(self) -> None:
-        service = get_service(self.bot)
-        for guild_id, name in service.schedule_panels():
+        try:
+            service = get_service(self.bot)
+            targets = list(service.schedule_panels())
+        except Exception:
+            LOGGER.exception("daylight-saving check could not list schedule panels")
+            return
+        for guild_id, name in targets:
             try:
                 await service.redraw_if_offsets_changed(guild_id, name)
             except Exception:
