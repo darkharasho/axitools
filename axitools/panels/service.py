@@ -13,6 +13,7 @@ import discord
 from .assets import AssetStore, fetch_image
 from .model import PanelError, image_refs, normalise_custom, validate_name
 from .render import render_panel, to_discord
+from .schedule import run_offsets, validate_header, validate_run
 
 # Who is acting. Callers set this; REST leaves the default (API_ACTOR_ID).
 actor_id: ContextVar[int] = ContextVar("panel_actor_id", default=0)
@@ -307,11 +308,17 @@ class PanelService:
 
     async def _commit(self, guild_id: int, name: str, mutate: Callable[[dict | None], dict], *,
                       create_channel_id: int | None = None, touch: bool = True,
-                      force_send: bool = False) -> dict:
-        """Build, render, publish and save one panel. Nothing is saved if Discord rejects it."""
+                      force_send: bool = False,
+                      only_if: Callable[[dict | None], bool] | None = None) -> dict | None:
+        """Build, render, publish and save one panel. Nothing is saved if Discord rejects it.
+
+        only_if is checked under the lock; when it returns False nothing happens and None is returned.
+        """
         token = object()
         try:
             async with self._lock(guild_id, name):
+                if only_if is not None and not only_if(self._find(guild_id, name)):
+                    return None
                 return await self._commit_locked(
                     guild_id, name, mutate, token, create_channel_id, touch, force_send)
         finally:
@@ -343,6 +350,8 @@ class PanelService:
             new["updated_at"] = now.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
             new["updated_by"] = str(actor_id.get())
         new["updated_by"] = str(new.get("updated_by", actor_id.get()))
+        if new.get("kind") == "schedule":
+            new["schedule"]["rendered_offsets"] = run_offsets(new["schedule"], now)
 
         store = self._store(guild_id)
         content, embeds, files = to_discord(render_panel(new, now), store)
@@ -419,3 +428,86 @@ class PanelService:
         if self._find(guild_id, name) is None:
             raise PanelError(f"no panel named {name}", 404)
         return await self._commit(guild_id, name, lambda old: old, touch=False, force_send=True)
+
+    # -- schedule panels ---------------------------------------------------
+
+    def _schedule_commit(self, guild_id: int, name: str, change, **kw):
+        """Commit a change to a schedule panel's data; change(schedule) -> new schedule."""
+        name = validate_name(name)
+
+        def mutate(old: dict | None) -> dict:
+            if old is None:
+                raise PanelError(f"no panel named {name}", 404)
+            if old.get("kind") != "schedule":
+                raise PanelError(f"{name} is a custom panel, not a schedule panel")
+            return {**old, "schedule": change(old["schedule"])}
+
+        return self._commit(guild_id, name, mutate, **kw)
+
+    async def schedule_set(self, guild_id: int, name: str, body: dict) -> dict:
+        name = validate_name(name)
+        if not isinstance(body, dict):
+            raise PanelError("body must be an object")
+        header = {k: v for k, v in body.items() if k != "channel_id"}
+
+        def mutate(old: dict | None) -> dict:
+            if old is not None and old.get("kind") != "schedule":
+                raise PanelError(f"{name} is a custom panel, not a schedule panel")
+            if old is None:
+                missing = [k for k in ("channel_id", "title", "timezone") if not body.get(k)]
+                if missing:
+                    raise PanelError(f"{', '.join(missing)} required to create a schedule panel")
+            new = {**(old or {}), "kind": "schedule",
+                   "schedule": validate_header(header, old["schedule"] if old else None)}
+            if body.get("channel_id") is not None:
+                new["channel_id"] = str(_parse_id(body["channel_id"], "channel_id"))
+            return new
+
+        return await self._commit(guild_id, name, mutate)
+
+    async def run_add(self, guild_id: int, name: str, run: dict) -> dict:
+        added: dict = {}
+
+        def change(schedule: dict) -> dict:
+            added.clear()
+            added.update(validate_run(run, schedule))
+            return {**schedule, "runs": [*schedule.get("runs", []), dict(added)]}
+
+        result = await self._schedule_commit(guild_id, name, change)
+        result["run"] = dict(added)
+        return result
+
+    async def run_update(self, guild_id: int, name: str, run_id: str, changes: dict) -> dict:
+        def change(schedule: dict) -> dict:
+            runs = list(schedule.get("runs", []))
+            idx = next((i for i, r in enumerate(runs) if r["id"] == run_id), None)
+            if idx is None:
+                raise PanelError(f"no run with id {run_id}", 404)
+            runs[idx] = validate_run(changes, schedule, runs[idx])
+            return {**schedule, "runs": runs}
+
+        return await self._schedule_commit(guild_id, name, change)
+
+    async def run_remove(self, guild_id: int, name: str, run_id: str) -> dict:
+        def change(schedule: dict) -> dict:
+            runs = [r for r in schedule.get("runs", []) if r["id"] != run_id]
+            if len(runs) == len(schedule.get("runs", [])):
+                raise PanelError(f"no run with id {run_id}", 404)
+            return {**schedule, "runs": runs}
+
+        return await self._schedule_commit(guild_id, name, change)
+
+    async def redraw_if_offsets_changed(self, guild_id: int, name: str) -> bool:
+        """Redraw a schedule whose UTC offsets moved (daylight saving). Never raises for a missing panel."""
+        def stale(panel: dict | None) -> bool:
+            if panel is None or panel.get("kind") != "schedule":
+                return False
+            schedule = panel["schedule"]
+            return run_offsets(schedule, self._clock()) != schedule.get("rendered_offsets")
+
+        result = await self._commit(guild_id, name, lambda old: old, touch=False, only_if=stale)
+        return result is not None
+
+    def schedule_panels(self) -> list[tuple[int, str]]:
+        return [(guild.id, p["name"]) for guild in self.bot.guilds
+                for p in self.bot.storage.get_panels(guild.id) if p.get("kind") == "schedule"]
