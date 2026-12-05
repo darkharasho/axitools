@@ -2671,7 +2671,9 @@ class StorageManager:
 # Runtime state must live OUTSIDE the repository so it is not reset to a stale
 # committed snapshot on each deploy. Set AXITOOLS_DATA_DIR to a persistent path
 # in production; the relative fallback is for local development only.
-_DATA_DIR_ENV = os.getenv("AXITOOLS_DATA_DIR")
-DEFAULT_STORAGE_ROOT = (
-    Path(_DATA_DIR_ENV) if _DATA_DIR_ENV else Path("axitools") / "data"
-)
+def resolve_storage_root() -> Path:
+    data_dir = os.getenv("AXITOOLS_DATA_DIR")
+    return Path(data_dir) if data_dir else Path("axitools") / "data"
+
+
+DEFAULT_STORAGE_ROOT = resolve_storage_root()

@@ -106,3 +106,16 @@ def test_get_pending_does_not_consume(tmp_path):
     store.put_pending("old", "{}", time.time() - 1)
     assert store.get_pending("old") is None
     assert store.get_pending("missing") is None
+
+
+def test_cli_revoke_user(tmp_path, monkeypatch, capsys):
+    from axitools.mcp.__main__ import main
+
+    monkeypatch.setenv("AXITOOLS_DATA_DIR", str(tmp_path))
+    store = McpAuthStore(tmp_path)
+    store.put_token("t1", "access", 7, "c", "[]", _far())
+    store.put_token("t2", "refresh", 7, "c", "[]", _far())
+    assert main(["revoke-user", "7"]) == 0
+    assert "Signed out 2 token(s)." in capsys.readouterr().out
+    assert store.get_token("t1", "access") is None
+    assert main(["revoke-user", "x"]) == 2

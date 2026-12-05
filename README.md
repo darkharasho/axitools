@@ -88,6 +88,22 @@ Access to the Axi suite, this bot included, can be revoked for people, guilds or
 - A revoked user sees "Unavailable." The bot leaves revoked servers.
 - To appeal, use the contact link published by the Axi apps.
 
+## MCP server (AI assistants)
+
+The bot can serve an MCP endpoint so an AI assistant can manage your Discord servers through AxiTools tools.
+
+Connect with `claude mcp add --transport http axitools https://mcp.axi.link/mcp`, or add a custom connector in claude.ai with the same URL.
+
+Access:
+
+- You sign in with Discord. A consent page asks you to approve the specific app before the Discord redirect.
+- It covers servers where you have Manage Server and the bot is present. It acts with the bot's permissions, and destructive tools are flagged.
+- Tool calls are logged locally. No telemetry is sent.
+
+Self-hosting: set `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `AXITOOLS_MCP_URL` and optionally `AXITOOLS_MCP_PORT` (default 8643, bound to 127.0.0.1). Add `<AXITOOLS_MCP_URL>/oauth/discord/callback` as a redirect URI in the Discord developer portal. A busy port, a missing variable or a malformed one only logs a warning, and the bot keeps running without the MCP.
+
+Sign a user out (revokes all their tokens): `python -m axitools.mcp revoke-user <discord_user_id>`
+
 ## Project structure
 
 ```
