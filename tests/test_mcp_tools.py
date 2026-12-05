@@ -206,3 +206,42 @@ async def test_call_logged_without_content(mcp, caplog):
     assert len(lines) == 1
     assert "builds_create" in lines[0] and str(USER) in lines[0] and str(MANAGED) in lines[0]
     assert secret not in caplog.text
+
+
+def _lines(caplog):
+    return [r.getMessage() for r in caplog.records if r.name == "axitools.mcp.tools"]
+
+
+async def test_denied_call_logs_user_and_guild(mcp, caplog):
+    with caplog.at_level(logging.INFO, logger="axitools.mcp.tools"):
+        await mcp.call_tool("builds_list", {"guild_id": str(OTHER)})
+    (line,) = _lines(caplog)
+    assert f"tool=builds_list user={USER} guild={OTHER} status=denied" in line
+
+
+async def test_user_lookup_failure_logs_dash(mcp, monkeypatch, caplog):
+    def fail():
+        raise PermissionError("no token")
+
+    monkeypatch.setattr(tools, "current_user_id", fail)
+    with caplog.at_level(logging.INFO, logger="axitools.mcp.tools"):
+        res = payload(await mcp.call_tool("builds_list", {"guild_id": str(MANAGED)}))
+    assert res == "Unavailable."
+    (line,) = _lines(caplog)
+    assert "user=- " in line and "status=denied" in line
+
+
+@pytest.mark.parametrize("name,guild", [("list_servers", "-"), ("discord_actions_list", "-")])
+async def test_guildless_tools_log_one_line(mcp, caplog, name, guild):
+    with caplog.at_level(logging.INFO, logger="axitools.mcp.tools"):
+        await mcp.call_tool(name, {})
+    (line,) = _lines(caplog)
+    assert line == f"mcp tool={name} user={USER} guild={guild} status=ok"
+
+
+async def test_redirect_logs_one_line(mcp, caplog):
+    bad = _pick(True)
+    with caplog.at_level(logging.INFO, logger="axitools.mcp.tools"):
+        await mcp.call_tool("discord_action", {"guild_id": str(MANAGED), "action": bad})
+    (line,) = _lines(caplog)
+    assert line == f"mcp tool=discord_action user={USER} guild={MANAGED} status=redirect"

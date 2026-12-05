@@ -93,6 +93,17 @@ def _shape(status: int, body: Any) -> Result:
     return {"error": body if body is not None else "request failed", "status": status}
 
 
+def _log_call(tool: str, user: Any, guild: Any, status: Any) -> None:
+    log.info("mcp tool=%s user=%s guild=%s status=%s", tool, user, guild, status)
+
+
+def _user_or_dash() -> Any:
+    try:
+        return current_user_id()
+    except Exception:
+        return "-"
+
+
 async def _scoped(
     bot,
     tool: str,
@@ -103,11 +114,13 @@ async def _scoped(
     query: dict | None = None,
     body: dict | None = None,
 ) -> Result:
+    user_id: Any = _user_or_dash()
     try:
-        user_id = current_user_id()
+        if user_id == "-":
+            raise PermissionError("no user")
         guild, member = await require_manager(bot, user_id, guild_id)
     except Exception as exc:  # AccessDenied, or Discord/aiohttp failures
-        log.info("mcp tool=%s guild=%s status=denied (%s)", tool, guild_id, type(exc).__name__)
+        _log_call(tool, user_id, guild_id, f"denied ({type(exc).__name__})")
         return UNAVAILABLE
     token = audit_source.set(f"AxiTools MCP for {member.name} {member.id}")
     status: Any = "error"
@@ -126,12 +139,11 @@ async def _scoped(
             status = exc.status
             return _error_from_http(exc)
         except Exception as exc:
-            log.error("mcp tool=%s failed (%s)", tool, type(exc).__name__)
-            status = 500
+            status = f"error ({type(exc).__name__})"
             return {"error": "Internal error", "status": 500}
     finally:
         audit_source.reset(token)
-        log.info("mcp tool=%s user=%s guild=%s status=%s", tool, user_id, guild_id, status)
+        _log_call(tool, user_id, guild_id, status)
 
 
 def register_tools(mcp: MCPServer, bot) -> None:
@@ -151,11 +163,16 @@ def register_tools(mcp: MCPServer, bot) -> None:
 
     @tool("list_servers", "List the Discord servers you can manage with AxiTools. Call this first to get server ids.")
     async def list_servers() -> list[dict]:
+        user_id = _user_or_dash()
         try:
-            return await manageable_guilds(bot, current_user_id())
+            if user_id == "-":
+                raise PermissionError("no user")
+            result = await manageable_guilds(bot, user_id)
         except Exception as exc:
-            log.info("mcp tool=list_servers status=denied (%s)", type(exc).__name__)
+            _log_call("list_servers", user_id, "-", f"error ({type(exc).__name__})")
             return []
+        _log_call("list_servers", user_id, "-", "ok")
+        return result
 
     @tool("builds_list", "List a server's saved builds.")
     async def builds_list(guild_id: str) -> Result:
@@ -342,12 +359,14 @@ def register_tools(mcp: MCPServer, bot) -> None:
 
     @tool("discord_actions_list", "List the Discord actions available to discord_action and discord_action_destructive.")
     async def discord_actions_list() -> list[dict]:
+        _log_call("discord_actions_list", _user_or_dash(), "-", "ok")
         return registry_listing()
 
     async def _action(name: str, guild_id: str, action: str, params: dict, want_destructive: bool):
         spec = ACTIONS.get(action)
         if spec is not None and bool(spec["destructive"]) != want_destructive:
             other = "discord_action" if want_destructive else "discord_action_destructive"
+            _log_call(name, _user_or_dash(), guild_id, "redirect")
             return {"error": f"use {other} for {action}"}
         return await run(name, guild_id, body={"action": action, "params": params})
 
