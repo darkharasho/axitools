@@ -105,6 +105,16 @@ class McpAuthStore:
                 (state, data_json, expires_at),
             )
 
+    def get_pending(self, state: str) -> Optional[str]:
+        """Read a pending authorization without consuming it; None if expired."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT data_json, expires_at FROM mcp_pending WHERE state = ?", (state,)
+            ).fetchone()
+        if row is None or row["expires_at"] <= time.time():
+            return None
+        return row["data_json"]
+
     def pop_pending(self, state: str) -> Optional[str]:
         with self._connect() as connection:
             row = connection.execute(

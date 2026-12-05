@@ -1,22 +1,27 @@
 """OAuth authorization server for the MCP endpoint, proxying sign-in to Discord.
 
-The MCP client does OAuth with us; we send the user to Discord (scope
-``identify`` only), learn their user id, then issue our own code and tokens.
+The MCP client does OAuth with us. Clients register themselves, so the user
+first approves the client on our consent page (CSRF cookie). The approval sets
+a flow cookie bound to the state, then we send the user to Discord (scope
+``identify`` only). The callback is refused without that flow cookie, so a
+Discord URL alone can't mint a code for another client. We learn the user's
+id, then issue our own code and tokens.
 The Discord access token is used for one ``/users/@me`` call and dropped: it
 is never logged or stored.
 """
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import logging
 import secrets
 import time
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 import aiohttp
 from starlette.requests import Request
-from starlette.responses import PlainTextResponse, RedirectResponse, Response
+from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 
 from mcp.server.auth.provider import (
     AccessToken,
@@ -38,6 +43,11 @@ DISCORD_AUTHORIZE_URL = "https://discord.com/oauth2/authorize"
 DISCORD_TOKEN_URL = "https://discord.com/api/oauth2/token"
 DISCORD_ME_URL = "https://discord.com/api/users/@me"
 CALLBACK_PATH = "/oauth/discord/callback"
+CONSENT_PATH = "/oauth/consent"
+COOKIE_PATH = "/oauth"
+COOKIE_MAX_AGE = 600
+CSRF_COOKIE = "axt_mcp_csrf"
+FLOW_COOKIE = "axt_mcp_flow"
 
 DEFAULT_SCOPES = ["axitools"]
 PENDING_TTL = 10 * 60
@@ -48,6 +58,41 @@ DISCORD_TIMEOUT = 10
 
 EXPIRED_TEXT = "Sign-in expired. Start again from your MCP client."
 DISCORD_FAILED_TEXT = "Discord sign-in failed. Try again."
+
+CONSENT_HEADERS = {
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": (
+        "frame-ancestors 'none'; default-src 'none'; style-src 'unsafe-inline'; "
+        "form-action 'self' https://discord.com"
+    ),
+    "Cache-Control": "no-store",
+}
+
+CONSENT_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Allow access to AxiTools</title>
+<style>
+body {{ font-family: system-ui, sans-serif; max-width: 32rem; margin: 4rem auto; padding: 0 1rem; line-height: 1.5; }}
+button {{ font: inherit; padding: .6rem 1.2rem; cursor: pointer; }}
+a {{ margin-left: 1rem; }}
+</style>
+</head>
+<body>
+<h1>Allow access to AxiTools?</h1>
+<p><strong>{client}</strong> wants to manage AxiTools for you in the servers where you have Manage Server.
+After you sign in with Discord you'll be sent to <strong>{host}</strong>.</p>
+<form method="post" action="{action}">
+<input type="hidden" name="state" value="{state}">
+<input type="hidden" name="csrf" value="{csrf}">
+<button type="submit">Allow and continue with Discord</button>
+<a href="{cancel}">Cancel</a>
+</form>
+</body>
+</html>
+"""
 
 
 class _DiscordError(Exception):
@@ -81,9 +126,14 @@ class DiscordOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, R
 
     # Authorization -------------------------------------------------------
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
+        # Clients register themselves, so the user must approve this client
+        # on our consent page before we forward them to Discord.
         state = secrets.token_urlsafe(32)
         pending = json.dumps({"client_id": client.client_id, "params": params.model_dump_json()})
         await asyncio.to_thread(self.store.put_pending, state, pending, time.time() + PENDING_TTL)
+        return f"{self.public_url}{CONSENT_PATH}?{urlencode({'state': state})}"
+
+    def _discord_authorize_url(self, state: str) -> str:
         query = urlencode({
             "client_id": self._client_id,
             "redirect_uri": self.callback_url,
@@ -93,6 +143,80 @@ class DiscordOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, R
             "prompt": "none",
         })
         return f"{DISCORD_AUTHORIZE_URL}?{query}"
+
+    @staticmethod
+    def _expired() -> Response:
+        return PlainTextResponse(EXPIRED_TEXT, status_code=400)
+
+    @staticmethod
+    def _set_cookie(response: Response, key: str, value: str) -> None:
+        response.set_cookie(
+            key, value, max_age=COOKIE_MAX_AGE, path=COOKIE_PATH,
+            secure=True, httponly=True, samesite="lax",
+        )
+
+    @staticmethod
+    def _clear_cookie(response: Response, key: str) -> None:
+        response.delete_cookie(key, path=COOKIE_PATH, secure=True, httponly=True, samesite="lax")
+
+    async def _load_pending(self, state: str | None, *, consume: bool):
+        if not state:
+            return None
+        getter = self.store.pop_pending if consume else self.store.get_pending
+        raw = await asyncio.to_thread(getter, state)
+        if raw is None:
+            return None
+        pending = json.loads(raw)
+        return pending["client_id"], AuthorizationParams.model_validate_json(pending["params"])
+
+    async def handle_consent(self, request: Request) -> Response:
+        if request.method == "POST":
+            return await self._consent_post(request)
+        return await self._consent_get(request)
+
+    async def _consent_get(self, request: Request) -> Response:
+        state = request.query_params.get("state")
+        loaded = await self._load_pending(state, consume=False)
+        if loaded is None:
+            return self._expired()
+        client_id, params = loaded
+        client = await self.get_client(client_id)
+        if client is None:
+            return self._expired()
+        client_label = client.client_name or client.client_id
+        redirect_host = urlparse(str(params.redirect_uri)).hostname or str(params.redirect_uri)
+        cancel_url = construct_redirect_uri(
+            str(params.redirect_uri), error="access_denied", state=params.state
+        )
+        csrf = secrets.token_urlsafe(32)
+        body = CONSENT_HTML.format(
+            client=html.escape(client_label),
+            host=html.escape(redirect_host),
+            action=html.escape(CONSENT_PATH),
+            state=html.escape(state),
+            csrf=html.escape(csrf),
+            cancel=html.escape(cancel_url),
+        )
+        response = HTMLResponse(body, headers=CONSENT_HEADERS)
+        self._set_cookie(response, CSRF_COOKIE, csrf)
+        return response
+
+    async def _consent_post(self, request: Request) -> Response:
+        form = await request.form()
+        state = form.get("state")
+        form_csrf = form.get("csrf")
+        cookie_csrf = request.cookies.get(CSRF_COOKIE)
+        if not (
+            isinstance(state, str) and isinstance(form_csrf, str) and cookie_csrf
+            and secrets.compare_digest(cookie_csrf.encode(), form_csrf.encode())
+        ):
+            return self._expired()
+        if await self._load_pending(state, consume=False) is None:
+            return self._expired()
+        response = RedirectResponse(self._discord_authorize_url(state), status_code=302)
+        self._set_cookie(response, FLOW_COOKIE, state)
+        self._clear_cookie(response, CSRF_COOKIE)
+        return response
 
     async def _discord_user_id(self, code: str) -> int:
         """Swap Discord's code for the user's id. The Discord token stays local."""
@@ -126,16 +250,36 @@ class DiscordOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, R
         return int(user_id)
 
     async def handle_discord_callback(self, request: Request) -> Response:
-        code = request.query_params.get("code")
+        response = await self._callback(request)
+        self._clear_cookie(response, FLOW_COOKIE)
+        return response
+
+    async def _callback(self, request: Request) -> Response:
         state = request.query_params.get("state")
-        if not code or not state:
-            return PlainTextResponse(EXPIRED_TEXT, status_code=400)
-        raw = await asyncio.to_thread(self.store.pop_pending, state)
-        if raw is None:
-            return PlainTextResponse(EXPIRED_TEXT, status_code=400)
-        pending = json.loads(raw)
-        client_id = pending["client_id"]
-        params = AuthorizationParams.model_validate_json(pending["params"])
+        flow = request.cookies.get(FLOW_COOKIE)
+        # The flow cookie proves this browser went through our consent page
+        # for this exact state. Without it, refuse and leave the pending
+        # record alone.
+        if not (state and flow and secrets.compare_digest(flow.encode(), state.encode())):
+            return self._expired()
+
+        if request.query_params.get("error"):
+            loaded = await self._load_pending(state, consume=True)
+            if loaded is None:
+                return self._expired()
+            _, params = loaded
+            return RedirectResponse(
+                construct_redirect_uri(str(params.redirect_uri), error="access_denied", state=params.state),
+                status_code=302,
+            )
+
+        code = request.query_params.get("code")
+        if not code:
+            return self._expired()
+        loaded = await self._load_pending(state, consume=True)
+        if loaded is None:
+            return self._expired()
+        client_id, params = loaded
         redirect_uri = str(params.redirect_uri)
 
         try:
@@ -189,7 +333,7 @@ class DiscordOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, R
         # Only the caller that actually removes the code may use it.
         if not await asyncio.to_thread(self.store.delete_code, authorization_code.code):
             raise TokenError(error="invalid_grant", error_description="Authorization code already used.")
-        if authorization_code.subject is None:
+        if authorization_code.subject is None or user_blocked(self.bot, int(authorization_code.subject)):
             raise TokenError(error="invalid_grant")
         return await self._issue_tokens(
             int(authorization_code.subject), client.client_id, authorization_code.scopes

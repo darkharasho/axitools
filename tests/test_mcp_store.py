@@ -94,3 +94,15 @@ def test_expired_refresh_token_returns_none(tmp_path):
     store = McpAuthStore(tmp_path)
     store.put_token("r", "refresh", 1, "c", "[]", time.time() - 1)
     assert store.get_token("r", "refresh") is None
+
+
+def test_get_pending_does_not_consume(tmp_path):
+    store = McpAuthStore(tmp_path)
+    store.put_pending("st", "{}", _far())
+    assert store.get_pending("st") == "{}"
+    assert store.get_pending("st") == "{}"
+    assert store.pop_pending("st") == "{}"
+    assert store.get_pending("st") is None
+    store.put_pending("old", "{}", time.time() - 1)
+    assert store.get_pending("old") is None
+    assert store.get_pending("missing") is None
