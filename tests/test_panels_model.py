@@ -46,8 +46,8 @@ def test_normalise_embed_accepts_discord_shape():
 
 
 def test_normalise_embed_round_trips_stored_form():
-    stored = {"title": "T", "color": 5, "image": {"asset": "abc.png"},
-              "author": {"name": "n", "icon": {"asset": "i.png"}},
+    stored = {"title": "T", "color": 5, "image": {"asset": "0123456789abcdef0123456789abcdef.png"},
+              "author": {"name": "n", "icon": {"asset": "fedcba9876543210fedcba9876543210.webp"}},
               "footer": {"text": "f"}}
     assert normalise_embed(stored, 0) == stored
 
@@ -113,3 +113,13 @@ def test_check_limits_other_fields_and_ok():
     with pytest.raises(PanelError, match="embed 1: author name is 257"):
         check_limits(None, [{"author": {"name": "x" * 257}}])
     check_limits("x" * 2000, [{"description": "x" * 4096, "footer": {"text": "f"}}])
+
+
+@pytest.mark.parametrize("bad", ["", "../x.png", "/abs.png", "abc.png",
+                                 "0123456789abcdef0123456789abcdef.png\n",
+                                 "../0123456789abcdef0123456789abcdef.png"])
+def test_asset_names_are_restricted(bad):
+    with pytest.raises(PanelError, match="embed 3: image asset"):
+        normalise_embed({"title": "T", "image": {"asset": bad}}, 2)
+    with pytest.raises(PanelError, match="author icon asset"):
+        normalise_embed({"author": {"name": "n", "icon": {"asset": bad}}}, 0)

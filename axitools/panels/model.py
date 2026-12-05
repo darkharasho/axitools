@@ -19,6 +19,7 @@ FIELD_NAME_LIMIT = 256
 FOOTER_LIMIT = 2048
 
 _NAME_RE = re.compile(r"^[a-z0-9-]{1,32}$")
+_ASSET_RE = re.compile(r"[0-9a-f]{32}\.(png|jpg|gif|webp)")
 _COLOR_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
 _EMBED_KEYS = {"title", "url", "description", "color", "author", "thumbnail",
                "image", "fields", "footer"}
@@ -72,7 +73,11 @@ def _text(value, label: str) -> str:
 
 def _image_ref(value, label: str) -> dict:
     if isinstance(value, dict) and set(value) == {"asset"}:
-        return {"asset": _text(value["asset"], f"{label} asset")}
+        asset = value["asset"]
+        if not isinstance(asset, str) or not _ASSET_RE.fullmatch(asset):
+            raise PanelError(
+                f"{label} asset must be a stored asset name (32 hex characters plus .png, .jpg, .gif or .webp)")
+        return {"asset": asset}
     if isinstance(value, dict) and set(value) == {"url"}:
         return {"url": _http_url(value["url"], f"{label} url")}
     raise PanelError(f"{label} must be {{\"url\": ...}} with an http(s) URL")
