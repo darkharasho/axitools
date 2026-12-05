@@ -19,7 +19,6 @@ import uvicorn
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
-from starlette.applications import Starlette
 
 from axitools.api.bridge_worker import RateLimiter
 from axitools.mcp.auth import CALLBACK_PATH, CONSENT_PATH, MCP_PATH, DiscordOAuthProvider
@@ -37,6 +36,9 @@ RATE_LIMITED_PATHS = frozenset({
     "/register", "/authorize", "/token", "/revoke", CALLBACK_PATH, CONSENT_PATH,
 })
 START_TIMEOUT = 10.0
+GRACEFUL_SHUTDOWN = 5  # seconds uvicorn waits for open requests (SSE streams) on stop
+STOP_TIMEOUT = 8.0  # stop() gives up waiting after this, then forces exit
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 PURGE_INTERVAL = 3600
 DISABLED_TEXT = "AxiTools MCP disabled: set DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET and AXITOOLS_MCP_URL"
 
@@ -50,18 +52,59 @@ class McpConfig:
     port: int = DEFAULT_PORT
 
 
+def _valid_public_url(url: str) -> bool:
+    """https, or http on loopback only; a host and no query or fragment."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        parts.port  # raises ValueError on a malformed port
+    except ValueError:
+        return False
+    if not host or parts.query or parts.fragment:
+        return False
+    if parts.scheme == "https":
+        return True
+    return parts.scheme == "http" and host in LOOPBACK_HOSTS
+
+
 def mcp_config_from_env() -> McpConfig | None:
+    """The MCP config, or None when it is not set or not valid.
+
+    A set-but-invalid value logs one warning naming the variable. Values are
+    never logged, so the client secret can't leak.
+    """
     client_id = os.environ.get("DISCORD_CLIENT_ID", "").strip()
     client_secret = os.environ.get("DISCORD_CLIENT_SECRET", "").strip()
-    public_url = os.environ.get("AXITOOLS_MCP_URL", "").strip()
+    public_url = os.environ.get("AXITOOLS_MCP_URL", "").strip().rstrip("/")
     if not (client_id and client_secret and public_url):
+        return None
+    if not _valid_public_url(public_url):
+        log.warning(
+            "AxiTools MCP disabled: AXITOOLS_MCP_URL must be an https URL "
+            "(http only for 127.0.0.1 or localhost)"
+        )
+        return None
+    raw_port = os.environ.get("AXITOOLS_MCP_PORT", "").strip()
+    try:
+        port = int(raw_port) if raw_port else DEFAULT_PORT
+    except ValueError:
+        port = -1
+    if not 0 <= port <= 65535:
+        log.warning("AxiTools MCP disabled: AXITOOLS_MCP_PORT must be a port number")
         return None
     return McpConfig(
         client_id=client_id,
         client_secret=client_secret,
-        public_url=public_url.rstrip("/"),
+        public_url=public_url,
         host=DEFAULT_HOST,
-        port=int(os.environ.get("AXITOOLS_MCP_PORT") or DEFAULT_PORT),
+        port=port,
+    )
+
+
+def _env_missing() -> bool:
+    return not all(
+        os.environ.get(name, "").strip()
+        for name in ("DISCORD_CLIENT_ID", "DISCORD_CLIENT_SECRET", "AXITOOLS_MCP_URL")
     )
 
 
@@ -101,7 +144,8 @@ class RateLimitMiddleware:
         await send({"type": "http.response.body", "body": body})
 
 
-def build_mcp_app(bot, config: McpConfig, store: McpAuthStore) -> Starlette:
+def build_mcp_app(bot, config: McpConfig, store: McpAuthStore) -> "RateLimitMiddleware":
+    """The streamable-HTTP Starlette app, wrapped in the rate limiter (an ASGI app)."""
     public_url = config.public_url.rstrip("/")
     provider = DiscordOAuthProvider(
         bot,
@@ -156,12 +200,28 @@ class McpHandle:
     purge_task: asyncio.Task
 
     async def stop(self) -> None:
+        """Stop the server. Bounded in time and never raises."""
         self.server.should_exit = True
         self.purge_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
+        with contextlib.suppress(asyncio.CancelledError, Exception):
             await self.purge_task
-        with contextlib.suppress(asyncio.CancelledError):
-            await self.task
+        if not self.task.done():
+            await asyncio.wait({self.task}, timeout=STOP_TIMEOUT)
+        if not self.task.done():
+            log.warning("AxiTools MCP did not stop in %ss; forcing exit", STOP_TIMEOUT)
+            self.server.force_exit = True
+            await asyncio.wait({self.task}, timeout=1)
+        if not self.task.done():
+            self.task.cancel()
+            await asyncio.wait({self.task}, timeout=1)
+        if not self.task.done():
+            log.warning("AxiTools MCP server task is still running; leaving it")
+            return
+        if self.task.cancelled():
+            return
+        exc = self.task.exception()
+        if exc is not None:
+            log.warning("AxiTools MCP server ended with an error: %s", type(exc).__name__)
 
 
 async def _purge_loop(store: McpAuthStore) -> None:
@@ -180,6 +240,11 @@ async def _serve(server: _QuietServer, sock: socket.socket) -> None:
         await server.serve(sockets=[sock])
     except SystemExit:
         log.error("AxiTools MCP server stopped during startup")
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        # Contain it here: the bot must keep running without the MCP.
+        log.error("AxiTools MCP server stopped: %s", type(exc).__name__)
     finally:
         sock.close()
 
@@ -199,7 +264,8 @@ def _bind(host: str, port: int) -> socket.socket:
 async def start_mcp(bot) -> McpHandle | None:
     config = mcp_config_from_env()
     if config is None:
-        log.info(DISABLED_TEXT)
+        if _env_missing():
+            log.info(DISABLED_TEXT)
         return None
     store = await asyncio.to_thread(McpAuthStore, bot.storage.root)
     app = build_mcp_app(bot, config, store)
@@ -207,6 +273,7 @@ async def start_mcp(bot) -> McpHandle | None:
     port = sock.getsockname()[1]
     server = _QuietServer(uvicorn.Config(
         app, host=config.host, port=port, log_level="warning", lifespan="on",
+        timeout_graceful_shutdown=GRACEFUL_SHUTDOWN,
     ))
     task = asyncio.create_task(_serve(server, sock))
     loop = asyncio.get_running_loop()

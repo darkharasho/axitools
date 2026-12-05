@@ -309,3 +309,135 @@ async def test_port_in_use_raises_oserror(monkeypatch, tmp_path):
             await start_mcp(FakeBot(tmp_path))
     finally:
         sock.close()
+
+
+# Failure containment -----------------------------------------------------
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", [
+    "mcp.axi.link", "http://mcp.axi.link", "ftp://mcp.axi.link", "https://", "https://mcp.axi.link/?x=1",
+])
+async def test_bad_url_disables(monkeypatch, caplog, tmp_path, url):
+    set_env(monkeypatch, AXITOOLS_MCP_URL=url, AXITOOLS_MCP_PORT="0")
+    caplog.set_level(logging.INFO, logger="axitools.mcp.server")
+    assert mcp_config_from_env() is None
+    assert await start_mcp(FakeBot(tmp_path)) is None
+    warnings = [r for r in caplog.records if r.name == "axitools.mcp.server" and r.levelno == logging.WARNING]
+    assert warnings and "AXITOOLS_MCP_URL" in warnings[0].getMessage()
+    assert all("dsecret" not in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8643", "http://localhost", "https://mcp.axi.link/"])
+def test_loopback_http_and_https_allowed(monkeypatch, url):
+    set_env(monkeypatch, AXITOOLS_MCP_URL=url)
+    assert mcp_config_from_env().public_url == url.rstrip("/")
+
+
+@pytest.mark.parametrize("port", ["abc", "-1", "70000", "8.5"])
+def test_bad_port_disables(monkeypatch, caplog, port):
+    set_env(monkeypatch, AXITOOLS_MCP_PORT=port)
+    caplog.set_level(logging.WARNING, logger="axitools.mcp.server")
+    assert mcp_config_from_env() is None
+    assert any("AXITOOLS_MCP_PORT" in r.getMessage() for r in caplog.records)
+
+
+def _handle_with(task, monkeypatch, stop_timeout=0.2):
+    import asyncio
+
+    from axitools.mcp import server as srv
+
+    monkeypatch.setattr(srv, "STOP_TIMEOUT", stop_timeout)
+    purge = asyncio.get_running_loop().create_future()
+    purge_task = asyncio.ensure_future(purge)
+    return srv.McpHandle(server=MagicMock(should_exit=False, force_exit=False), task=task, purge_task=purge_task)
+
+
+@pytest.mark.asyncio
+async def test_stop_bounded_when_serve_never_finishes(monkeypatch):
+    import asyncio
+
+    async def stuck():
+        # Ignores the first cancel once, like a shutdown that is slow to unwind.
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0)
+
+    task = asyncio.create_task(stuck())
+    handle = _handle_with(task, monkeypatch)
+    await asyncio.wait_for(handle.stop(), timeout=3)
+    assert handle.server.should_exit and handle.server.force_exit
+    assert task.done()
+
+
+@pytest.mark.asyncio
+async def test_stop_does_not_raise_when_serve_failed(monkeypatch, caplog):
+    import asyncio
+
+    async def boom():
+        raise RuntimeError("serve exploded")
+
+    task = asyncio.create_task(boom())
+    await asyncio.sleep(0)
+    handle = _handle_with(task, monkeypatch)
+    caplog.set_level(logging.WARNING, logger="axitools.mcp.server")
+    await handle.stop()  # must not raise
+    assert any("RuntimeError" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_stop_with_open_stream_returns(monkeypatch, tmp_path):
+    """A client holding the GET /mcp SSE stream open must not hang stop()."""
+    import asyncio
+
+    import aiohttp
+
+    from axitools.mcp import server as srv
+
+    monkeypatch.setattr(srv, "STOP_TIMEOUT", 2.0)
+    monkeypatch.setattr(srv, "GRACEFUL_SHUTDOWN", 1)
+    set_env(monkeypatch, AXITOOLS_MCP_PORT="0")
+    handle = await start_mcp(FakeBot(tmp_path))
+    port = handle.server.servers[0].sockets[0].getsockname()[1]
+    base = f"http://127.0.0.1:{port}"
+    McpAuthStore(tmp_path).put_token("tok", "access", USER, "cid", json.dumps(["axitools"]), 9999999999)
+    headers = {**MCP_HEADERS, "Authorization": "Bearer tok"}
+    async with aiohttp.ClientSession() as client:
+        async with client.post(f"{base}/mcp", headers=headers, json=INITIALIZE) as init:
+            assert init.status == 200
+            session_id = init.headers["mcp-session-id"]
+            await init.read()
+        stream_headers = {
+            "Accept": "text/event-stream",
+            "Authorization": "Bearer tok",
+            "mcp-session-id": session_id,
+            "mcp-protocol-version": "2025-06-18",
+        }
+        async with client.get(f"{base}/mcp", headers=stream_headers) as stream:
+            assert stream.status == 200
+            loop = asyncio.get_running_loop()
+            started = loop.time()
+            await asyncio.wait_for(handle.stop(), timeout=8)
+            assert loop.time() - started < 6
+    assert handle.task.done()
+
+
+@pytest.mark.asyncio
+async def test_bot_survives_mcp_failures(monkeypatch):
+    from axitools import bot as bot_module
+
+    class Boom:
+        async def stop(self):
+            raise RuntimeError("stop exploded")
+
+    async def failing_start(_bot):
+        raise ValueError("Issuer URL must be HTTPS")
+
+    monkeypatch.setattr(bot_module, "start_mcp", failing_start)
+    fake = MagicMock()
+    fake._mcp = None
+    await bot_module.AxiToolsBot._start_mcp(fake)
+    assert fake._mcp is None
+
+    fake._mcp = Boom()
+    await bot_module.AxiToolsBot._stop_mcp(fake)
+    assert fake._mcp is None

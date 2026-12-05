@@ -108,10 +108,24 @@ class AxiToolsBot(commands.Bot):
             self._api_runner = await start_api(self)
         except OSError as exc:
             LOGGER.warning("AxiTools API failed to start: %s", exc)
+        await self._start_mcp()
+
+    async def _start_mcp(self) -> None:
+        """Start the MCP endpoint. Any failure leaves the bot running without it."""
         try:
             self._mcp = await start_mcp(self)
-        except OSError as exc:
-            LOGGER.warning("AxiTools MCP failed to start: %s", exc)
+        except Exception as exc:
+            self._mcp = None
+            LOGGER.warning("AxiTools MCP failed to start: %s: %s", type(exc).__name__, exc)
+
+    async def _stop_mcp(self) -> None:
+        mcp, self._mcp = self._mcp, None
+        if mcp is None:
+            return
+        try:
+            await mcp.stop()
+        except Exception as exc:
+            LOGGER.warning("AxiTools MCP failed to stop: %s", type(exc).__name__)
 
     async def refresh_emoji_registry(self) -> int:
         """Re-fetch application emoji from Discord and rebuild the registry.
@@ -200,9 +214,7 @@ class AxiToolsBot(commands.Bot):
         if self._policy_task is not None:
             self._policy_task.cancel()
             self._policy_task = None
-        if self._mcp is not None:
-            await self._mcp.stop()
-            self._mcp = None
+        await self._stop_mcp()
         if self._api_runner is not None:
             await self._api_runner.cleanup()
             self._api_runner = None
