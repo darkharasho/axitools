@@ -157,6 +157,12 @@ Guild moderators can organise strike, raid, or WvW squad signups through the `/c
 
 Presets can be renamed, overwritten, or deleted through the same management view, and each guild's presets are stored separately under `axitools/data/guild_<guild_id>/comp_presets.json` so servers only see their own rosters.
 
+## Panels
+
+Panels are messages the bot posts and keeps up to date for you (rules, event lists, raid schedules), replacing MEE6's panels. Manage them with `/panel` (Manage Server required): `list`, `import`, `edit`, `repost`, `delete`. Schedule panels, a weekly table of guild runs, are changed with `/schedule add`, `/schedule edit` and `/schedule remove`. A daily check redraws schedule panels when daylight saving shifts their times. For big edits (long text, many embeds, whole schedules) use the MCP server's panel and schedule tools.
+
+Migrating from MEE6: run `/panel import` on each MEE6 message, check the result, then delete the original MEE6 messages by hand and remove MEE6 from the server.
+
 ## Running the bot with PM2
 
 If you want the bot to stay online after reboots, PM2 can run the same module entry point that you use in development. Two key tips:
