@@ -1,9 +1,9 @@
 """Auto-delete channels.
 
-Messages members post in an auto-delete channel are removed at once, so a
-verify channel stays clean and an API key pasted as a plain message isn't left
-readable. Bots and members with Manage Messages are not affected. The member
-gets a short reply that removes itself.
+Every message a person posts in an auto-delete channel is removed at once,
+admins included, so a verify channel stays clean and an API key pasted as a
+plain message isn't left readable. Only bot and webhook messages stay. The
+member gets a short reply that removes itself.
 """
 from __future__ import annotations
 
@@ -45,11 +45,7 @@ class AutoDeleteCog(commands.GroupCog, name="autodelete",
 
     @staticmethod
     def _exempt(message: discord.Message) -> bool:
-        author = message.author
-        if author.bot or message.webhook_id is not None:
-            return True
-        perms = message.channel.permissions_for(author) if isinstance(author, discord.Member) else None
-        return bool(perms and perms.manage_messages)
+        return message.author.bot or message.webhook_id is not None
 
     def _should_hint(self, message: discord.Message, now: Optional[float] = None) -> bool:
         if message.type not in (discord.MessageType.default, discord.MessageType.reply):

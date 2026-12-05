@@ -169,7 +169,7 @@ Join-to-create voice channels, replacing MEE6's temporary channels. Make a voice
 
 ## Auto-delete channels
 
-Keeps a channel clean, replacing MEE6's message auto-delete. `/autodelete add #channel` (Manage Messages required) makes the bot remove every message members post there as soon as it arrives, so a verify channel only holds its instructions and an API key pasted as a plain message isn't left readable. Bots and members with Manage Messages are not affected. The member gets a short reply (set with `hint`, e.g. "use `/apikey add` to verify") that removes itself after 10 seconds. Other commands: `remove`, `list`.
+Keeps a channel clean, replacing MEE6's message auto-delete. `/autodelete add #channel` (Manage Messages required) makes the bot remove every message people post there as soon as it arrives, admins included, so a verify channel only holds its instructions and an API key pasted as a plain message isn't left readable. Only bot and webhook messages stay. The member gets a short reply (set with `hint`, e.g. "use `/apikey add` to verify") that removes itself after 10 seconds. Other commands: `remove`, `list`.
 
 ## Running the bot with PM2
 

@@ -66,15 +66,21 @@ async def test_member_message_is_deleted_with_self_removing_hint(env):
 
 
 @pytest.mark.asyncio
-async def test_other_channels_bots_webhooks_and_mods_are_left_alone(env):
+async def test_other_channels_bots_and_webhooks_are_left_alone(env):
     msgs = [message(env.other, member(7)), message(env.verify, member(8, bot=True)),
             message(env.verify, member(9), webhook_id=123)]
-    env.verify.mods.add(10)
-    msgs.append(message(env.verify, member(10)))
     for msg in msgs:
         await env.cog.on_message(msg)
         msg.delete.assert_not_awaited()
     env.verify.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_admins_and_mods_are_deleted_too(env):
+    env.verify.mods.add(10)
+    msg = message(env.verify, member(10))
+    await env.cog.on_message(msg)
+    msg.delete.assert_awaited_once()
 
 
 @pytest.mark.asyncio
