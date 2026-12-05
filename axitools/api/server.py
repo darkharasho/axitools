@@ -730,6 +730,118 @@ async def _handle_comp_schedules_delete(request: web.Request) -> web.Response:
     return web.Response(status=204)
 
 
+async def _panel_call(request: web.Request, fn, *, created_status: int = 200) -> web.Response:
+    """Run a panel-service call and map PanelError / bad input to JSON errors.
+
+    ``fn`` is an async callable taking the lower-cased guild id and panel name
+    already validated. A write result with ``created`` true answers with
+    ``created_status`` 201 when the caller passes it, else 200.
+    """
+    from ..panels.model import PanelError, validate_name
+    from ..panels.service import get_service
+
+    bot, gid = _guild_ctx(request)
+    try:
+        name = validate_name(request.match_info["name"])
+        result = await fn(get_service(bot), gid, name)
+    except PanelError as exc:
+        return web.json_response({"error": exc.message, **exc.extra}, status=exc.status)
+    status = created_status
+    if status == 200 and isinstance(result, dict) and result.get("created") is True:
+        status = 201
+    return web.json_response(_with_string_ids(result), status=status)
+
+
+def _panel_snowflake(value, label: str) -> int | None:
+    from ..panels.model import PanelError
+
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, str)) or not str(value).strip().isdigit():
+        raise PanelError(f"{label} must be a numeric id")
+    return int(value)
+
+
+async def _panel_body(request: web.Request) -> dict:
+    from ..panels.model import PanelError
+
+    body = await _parse_json_body(request)
+    if body is None:
+        raise PanelError("invalid JSON body")
+    return body
+
+
+async def _handle_panels_list(request: web.Request) -> web.Response:
+    from ..panels.service import get_service
+
+    bot, gid = _guild_ctx(request)
+    return web.json_response(_with_string_ids(await get_service(bot).list(gid)))
+
+
+async def _handle_panels_get(request: web.Request) -> web.Response:
+    return await _panel_call(request, lambda svc, gid, name: svc.get(gid, name))
+
+
+async def _handle_panels_put(request: web.Request) -> web.Response:
+    async def run(svc, gid, name):
+        return await svc.upsert(gid, name, await _panel_body(request))
+
+    return await _panel_call(request, run)
+
+
+async def _handle_panels_delete(request: web.Request) -> web.Response:
+    keep = request.query.get("keep_message", "").lower() in ("1", "true", "yes")
+    return await _panel_call(
+        request, lambda svc, gid, name: svc.delete(gid, name, keep_message=keep))
+
+
+async def _handle_panels_import(request: web.Request) -> web.Response:
+    async def run(svc, gid, name):
+        body = await _panel_body(request)
+        return await svc.import_message(
+            gid, name,
+            message_link=body.get("message_link"),
+            channel_id=_panel_snowflake(body.get("channel_id"), "channel_id"),
+            message_id=_panel_snowflake(body.get("message_id"), "message_id"),
+            target_channel_id=_panel_snowflake(body.get("target_channel_id"), "target_channel_id"),
+        )
+
+    return await _panel_call(request, run)
+
+
+async def _handle_panels_repost(request: web.Request) -> web.Response:
+    return await _panel_call(request, lambda svc, gid, name: svc.repost(gid, name))
+
+
+async def _handle_panels_schedule_put(request: web.Request) -> web.Response:
+    async def run(svc, gid, name):
+        return await svc.schedule_set(gid, name, await _panel_body(request))
+
+    return await _panel_call(request, run)
+
+
+async def _handle_panels_runs_post(request: web.Request) -> web.Response:
+    async def run(svc, gid, name):
+        return await svc.run_add(gid, name, await _panel_body(request))
+
+    return await _panel_call(request, run, created_status=201)
+
+
+async def _handle_panels_runs_patch(request: web.Request) -> web.Response:
+    run_id = request.match_info["run_id"]
+
+    async def run(svc, gid, name):
+        return await svc.run_update(gid, name, run_id, await _panel_body(request))
+
+    return await _panel_call(request, run)
+
+
+async def _handle_panels_runs_delete(request: web.Request) -> web.Response:
+    run_id = request.match_info["run_id"]
+    return await _panel_call(
+        request, lambda svc, gid, name: svc.run_remove(gid, name, run_id))
+
+
 _CONFIG_WHITELIST = (
     "moderator_role_ids",
     "build_channel_id",
@@ -1940,6 +2052,16 @@ def build_app(bot, token: str) -> web.Application:
     app.router.add_get("/guilds/{guild_id:\\d+}/comp-schedules", _handle_comp_schedules_list)
     app.router.add_put("/guilds/{guild_id:\\d+}/comp-schedules/{schedule_id}", _handle_comp_schedules_upsert)
     app.router.add_delete("/guilds/{guild_id:\\d+}/comp-schedules/{schedule_id}", _handle_comp_schedules_delete)
+    app.router.add_get("/guilds/{guild_id:\\d+}/panels", _handle_panels_list)
+    app.router.add_get("/guilds/{guild_id:\\d+}/panels/{name}", _handle_panels_get)
+    app.router.add_put("/guilds/{guild_id:\\d+}/panels/{name}", _handle_panels_put)
+    app.router.add_delete("/guilds/{guild_id:\\d+}/panels/{name}", _handle_panels_delete)
+    app.router.add_post("/guilds/{guild_id:\\d+}/panels/{name}/import", _handle_panels_import)
+    app.router.add_post("/guilds/{guild_id:\\d+}/panels/{name}/repost", _handle_panels_repost)
+    app.router.add_put("/guilds/{guild_id:\\d+}/panels/{name}/schedule", _handle_panels_schedule_put)
+    app.router.add_post("/guilds/{guild_id:\\d+}/panels/{name}/runs", _handle_panels_runs_post)
+    app.router.add_patch("/guilds/{guild_id:\\d+}/panels/{name}/runs/{run_id}", _handle_panels_runs_patch)
+    app.router.add_delete("/guilds/{guild_id:\\d+}/panels/{name}/runs/{run_id}", _handle_panels_runs_delete)
     app.router.add_get("/guilds/{guild_id:\\d+}/config", _handle_config_get)
     app.router.add_patch("/guilds/{guild_id:\\d+}/config", _handle_config_patch)
     app.router.add_get("/guilds/{guild_id:\\d+}/audit/discord", _handle_audit_discord)
