@@ -20,6 +20,7 @@ from axitools.api.bridge_worker import RateLimiter
 from axitools.api.discord_actions import ACTIONS, audit_source, registry_listing
 from axitools.mcp.access import UNAVAILABLE, manageable_guilds, require_manager
 from axitools.mcp.rest_bridge import call_route
+from axitools.panels.service import actor_id
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +66,16 @@ TOOL_TABLE: dict[str, tuple[str | None, str]] = {
     "discord_actions_list": (None, R),
     "discord_action": ("_handle_discord_actions_post", W),
     "discord_action_destructive": ("_handle_discord_actions_post", D),
+    "panels_list": ("_handle_panels_list", R),
+    "panels_get": ("_handle_panels_get", R),
+    "panels_upsert": ("_handle_panels_put", W),
+    "panels_import": ("_handle_panels_import", W),
+    "panels_repost": ("_handle_panels_repost", W),
+    "panels_delete": ("_handle_panels_delete", D),
+    "schedule_set": ("_handle_panels_schedule_put", W),
+    "schedule_run_add": ("_handle_panels_runs_post", W),
+    "schedule_run_update": ("_handle_panels_runs_patch", W),
+    "schedule_run_remove": ("_handle_panels_runs_delete", W),
 }
 
 
@@ -138,6 +149,7 @@ async def _scoped(
         _log_call(tool, user_id, guild_id, f"denied ({type(exc).__name__})")
         return UNAVAILABLE
     token = audit_source.set(f"AxiTools MCP for {member.name} {member.id}")
+    actor_token = actor_id.set(int(user_id))
     status: Any = "error"
     try:
         try:
@@ -157,6 +169,7 @@ async def _scoped(
             status = f"error ({type(exc).__name__})"
             return {"error": "Internal error", "status": 500}
     finally:
+        actor_id.reset(actor_token)
         audit_source.reset(token)
         _log_call(tool, user_id, guild_id, status)
 
@@ -412,6 +425,75 @@ def register_tools(mcp: MCPServer, bot) -> None:
     @tool("discord_action_destructive", "Run a destructive Discord action, such as deleting, kicking or banning.")
     async def discord_action_destructive(guild_id: str, action: str, params: dict | None = None) -> Result:
         return await _action("discord_action_destructive", guild_id, action, params or {}, True)
+
+    call = run  # `schedule_run_add` has an argument named `run`.
+    _LIMITS = " Errors say which Discord limit was hit (text, embed, field or total size)."
+    _SCHEDULE = (
+        " Times are wall-clock \"HH:MM\" in the schedule's timezone, never Unix timestamps."
+        " Days are mon, tue, wed, thu, fri, sat, sun."
+        " A run has either `guild` (a tag from the schedule's guilds) or `text`."
+    )
+
+    @tool("panels_list", "List a server's panels: bot-posted messages you can edit later.")
+    async def panels_list(guild_id: str) -> Result:
+        return await run("panels_list", guild_id)
+
+    @tool("panels_get", "Get the panel called `name`, including its channel, message and jump_url.")
+    async def panels_get(guild_id: str, name: str) -> Result:
+        return await run("panels_get", guild_id, path={"name": name})
+
+    @tool(
+        "panels_upsert",
+        "Create or replace the panel called `name` (lowercase letters, digits, dashes) and post or edit"
+        " its Discord message. `panel` has channel_id, content and embeds."
+        " Each embed may use title, url, description, color, author, thumbnail, image, fields and footer."
+        " Image URLs are downloaded, copied and hosted by AxiTools." + _LIMITS,
+    )
+    async def panels_upsert(guild_id: str, name: str, panel: dict) -> Result:
+        return await run("panels_upsert", guild_id, path={"name": name}, body=panel)
+
+    @tool(
+        "panels_import",
+        "Turn an existing message (`message_link`) into the panel `name` by copying it as a new bot message."
+        " The original message is not deleted. `channel_id` is where to post the copy"
+        " (default: the original's channel)." + _LIMITS,
+    )
+    async def panels_import(
+        guild_id: str, name: str, message_link: str, channel_id: str | None = None
+    ) -> Result:
+        body: dict = {"message_link": message_link}
+        if channel_id is not None:
+            body["target_channel_id"] = channel_id
+        return await run("panels_import", guild_id, path={"name": name}, body=body)
+
+    @tool("panels_repost", "Delete and post the panel `name` again, so it is the newest message in its channel.")
+    async def panels_repost(guild_id: str, name: str) -> Result:
+        return await run("panels_repost", guild_id, path={"name": name})
+
+    @tool("panels_delete", "Delete the panel `name` and its Discord message; with keep_message the message stays.")
+    async def panels_delete(guild_id: str, name: str, keep_message: bool = False) -> Result:
+        return await run(
+            "panels_delete", guild_id, path={"name": name},
+            query={"keep_message": "1" if keep_message else None},
+        )
+
+    @tool("schedule_set", "Set the schedule of the panel `name` (turning it into a schedule panel)." + _SCHEDULE)
+    async def schedule_set(guild_id: str, name: str, schedule: dict) -> Result:
+        return await run("schedule_set", guild_id, path={"name": name}, body=schedule)
+
+    @tool("schedule_run_add", "Add a run to the schedule of the panel `name`." + _SCHEDULE)
+    async def schedule_run_add(guild_id: str, name: str, run: dict) -> Result:
+        return await call("schedule_run_add", guild_id, path={"name": name}, body=run)
+
+    @tool("schedule_run_update", "Change the run `run_id` of the panel `name` with the fields in `changes`." + _SCHEDULE)
+    async def schedule_run_update(guild_id: str, name: str, run_id: str, changes: dict) -> Result:
+        return await call(
+            "schedule_run_update", guild_id, path={"name": name, "run_id": run_id}, body=changes
+        )
+
+    @tool("schedule_run_remove", "Remove the run `run_id` from the schedule of the panel `name`.")
+    async def schedule_run_remove(guild_id: str, name: str, run_id: str) -> Result:
+        return await run("schedule_run_remove", guild_id, path={"name": name, "run_id": run_id})
 
     missing = set(TOOL_TABLE) - registered
     if missing:

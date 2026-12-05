@@ -94,6 +94,8 @@ The bot can serve an MCP endpoint so an AI assistant can manage your Discord ser
 
 Connect with `claude mcp add --transport http axitools https://mcp.axi.link/mcp`, or add a custom connector in claude.ai with the same URL.
 
+Panel and schedule tools: `panels_list`, `panels_get`, `panels_upsert`, `panels_import`, `panels_repost`, `panels_delete`, `schedule_set`, `schedule_run_add`, `schedule_run_update`, `schedule_run_remove`.
+
 Access:
 
 - You sign in with Discord. A consent page asks you to approve the specific app before the Discord redirect.

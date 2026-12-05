@@ -1,6 +1,7 @@
 import logging
 from unittest.mock import AsyncMock, MagicMock
 
+import discord
 import pytest
 from mcp.server.mcpserver import MCPServer
 
@@ -20,16 +21,21 @@ READ = {
     "comp_schedules_list", "config_get", "audit_discord", "audit_gw2", "rss_list",
     "streams_list", "alliance_get", "guild_roles_get", "members_linked",
     "key_holders", "discord_snapshot", "discord_messages", "discord_actions_list",
+    "panels_list", "panels_get",
 }
 DESTRUCTIVE = {
     "builds_delete", "comp_presets_delete", "comp_schedules_delete", "rss_delete",
     "streams_delete", "guild_roles_delete", "discord_action_destructive",
+    "panels_delete",
 }
 WRITE = {
     "builds_create", "builds_update", "comp_config_update", "comp_presets_upsert",
     "comp_schedules_upsert", "config_update", "rss_upsert", "streams_upsert",
     "alliance_set", "guild_roles_set", "guild_roles_allowlist_set", "discord_action",
+    "panels_upsert", "panels_import", "panels_repost", "schedule_set",
+    "schedule_run_add", "schedule_run_update", "schedule_run_remove",
 }
+CH = 777
 
 
 def make_guild(guild_id, name, manager):
@@ -42,6 +48,14 @@ def make_guild(guild_id, name, manager):
     member.id = USER
     member.guild_permissions.manage_guild = manager
     guild.get_member.return_value = member
+    message = MagicMock()
+    message.id = 888
+    channel = MagicMock()
+    channel.id = CH
+    channel.send = AsyncMock(return_value=message)
+    channel.permissions_for.return_value = discord.Permissions(
+        send_messages=True, embed_links=True, attach_files=True)
+    guild.get_channel_or_thread.side_effect = lambda cid: channel if cid == CH else None
     return guild
 
 
@@ -280,3 +294,31 @@ async def test_unknown_user_not_counted(tmp_path, monkeypatch):
         assert payload(await server.call_tool("builds_list", {"guild_id": str(MANAGED)})) == "Unavailable."
     monkeypatch.setattr(tools, "current_user_id", lambda: USER)
     assert payload(await server.call_tool("builds_list", {"guild_id": str(MANAGED)})) == []
+
+
+async def test_panels_upsert_records_actor(mcp):
+    result = payload(await mcp.call_tool(
+        "panels_upsert",
+        {"guild_id": str(MANAGED), "name": "rules",
+         "panel": {"channel_id": str(CH), "content": "hi"}}))
+    assert result["updated_by"] == str(USER)
+
+
+async def test_panels_actor_is_reset_after_call(mcp):
+    from axitools.panels.service import actor_id
+
+    await mcp.call_tool("panels_list", {"guild_id": str(MANAGED)})
+    assert actor_id.get() == 0
+
+
+async def test_panels_tool_denied_on_unmanaged_guild(mcp):
+    result = await mcp.call_tool("panels_list", {"guild_id": str(OTHER)})
+    assert payload(result) == "Unavailable."
+
+
+async def test_panels_delete_keep_message_and_get(mcp):
+    args = {"guild_id": str(MANAGED), "name": "rules"}
+    await mcp.call_tool("panels_upsert", {**args, "panel": {"channel_id": str(CH), "content": "hi"}})
+    assert payload(await mcp.call_tool("panels_get", args))["name"] == "rules"
+    await mcp.call_tool("panels_delete", {**args, "keep_message": True})
+    assert payload(await mcp.call_tool("panels_get", args))["status"] == 404
