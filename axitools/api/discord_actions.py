@@ -15,6 +15,7 @@ the target guild; ids belonging to another guild fail with a
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import datetime as dt
 import string
 
@@ -40,9 +41,22 @@ _MAX_EMOJI_BYTES = 256 * 1024
 _DM_PACING_SECONDS = 0.6
 
 
+# Set by the MCP layer to "AxiTools MCP for <username> <id>"; asyncio tasks
+# inherit it, so paced background sends keep the attribution.
+audit_source: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "audit_source", default=None
+)
+
+# Discord's audit-log reason limit.
+_MAX_AUDIT_REASON = 512
+
+
 def audit_reason(reason: str | None, action: str) -> str:
     """Audit-log attribution for every API-originated Discord change."""
-    return f"AxiVale: {reason or action}"
+    source = audit_source.get()
+    if source:
+        return f"{reason or action} (via {source})"[:_MAX_AUDIT_REASON]
+    return f"AxiVale: {reason or action}"[:_MAX_AUDIT_REASON]
 
 
 def _param(type_: str, required: bool = False, description: str = "") -> dict:
