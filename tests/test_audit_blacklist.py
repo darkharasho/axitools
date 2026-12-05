@@ -68,6 +68,20 @@ def test_message_delete_suppressed_when_blacklisted():
     cog._log_discord_event.assert_not_called()
 
 
+def test_message_delete_and_edit_suppressed_in_auto_delete_channel():
+    cog = _make_cog([])
+    cog._log_discord_event = AsyncMock()
+    cog.bot.storage.get_auto_delete.return_value = {"123": {"hint": None}}
+    message = MagicMock()
+    message.guild.id = 1
+    message.channel.id = 123
+    message.content = "SECRET-API-KEY"
+    asyncio.run(cog.on_message_delete(message))
+    asyncio.run(cog.on_message_edit(message, message))
+    cog._log_discord_event.assert_not_called()
+    assert cog._is_auto_delete_channel(message.guild, 999) is False
+
+
 def test_voice_state_suppressed_when_before_channel_blacklisted():
     cog = _make_cog([55])
     cog._log_discord_event = AsyncMock()

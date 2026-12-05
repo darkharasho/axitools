@@ -3,7 +3,8 @@
 Every message a person posts in an auto-delete channel is removed at once,
 admins included, so a verify channel stays clean and an API key pasted as a
 plain message isn't left readable. Only bot and webhook messages stay. The
-member gets a short reply that removes itself.
+member is told why by DM, or by a short self-removing reply if their DMs
+are closed. The audit log skips these channels so deleted content isn't copied.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from discord.ext import commands
 
 LOGGER = logging.getLogger(__name__)
 
-DEFAULT_HINT = "messages in this channel are removed automatically."
+DEFAULT_HINT = "this channel doesn't allow messages."
 HINT_SECONDS = 10
 HINT_COOLDOWN = 30
 REASON = "AxiTools auto-delete channel"
@@ -74,12 +75,23 @@ class AutoDeleteCog(commands.GroupCog, name="autodelete",
         if not self._should_hint(message):
             return
         hint = config.get("hint") or DEFAULT_HINT
+        await self._send_hint(message, hint)
+
+    @staticmethod
+    async def _send_hint(message: discord.Message, hint: str) -> None:
+        """DM the member; if their DMs are closed, reply in the channel briefly."""
+        text = f"Your message in {message.channel.mention} was removed: {hint}"
+        try:
+            await message.author.send(text)
+            return
+        except discord.HTTPException:
+            pass
         try:
             await message.channel.send(
                 f"{message.author.mention}, {hint}", delete_after=HINT_SECONDS,
                 allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False))
         except discord.HTTPException:
-            LOGGER.info("could not post auto-delete hint in channel %s", message.channel.id)
+            LOGGER.info("could not send auto-delete hint for channel %s", message.channel.id)
 
     @commands.Cog.listener()
     async def on_guild_channel_delete(self, channel) -> None:
@@ -90,7 +102,7 @@ class AutoDeleteCog(commands.GroupCog, name="autodelete",
     @app_commands.command(name="add", description="Remove members' messages in a channel automatically.")
     @app_commands.describe(
         channel="Text channel to keep clean.",
-        hint="Reply shown to the member after their message is removed (it removes itself).")
+        hint="Note sent to the member (by DM) after their message is removed.")
     async def add(self, interaction: discord.Interaction, channel: discord.TextChannel,
                   hint: Optional[app_commands.Range[str, 1, 300]] = None) -> None:
         me = channel.guild.me

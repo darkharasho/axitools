@@ -895,6 +895,10 @@ class AuditCog(commands.Cog):
             return
         if self._is_channel_blacklisted(message.guild, message.channel.id):
             return
+        # Everything in an auto-delete channel is removed by design, and logging the
+        # content would copy a pasted API key into the audit channel.
+        if self._is_auto_delete_channel(message.guild, message.channel.id):
+            return
         author = message.author if isinstance(message.author, discord.abc.User) else None
         actor = None
         if author:
@@ -930,6 +934,8 @@ class AuditCog(commands.Cog):
         if after.guild is None:
             return
         if self._is_channel_blacklisted(after.guild, after.channel.id):
+            return
+        if self._is_auto_delete_channel(after.guild, after.channel.id):
             return
         content_changed = before.content != after.content
         attachments_changed = len(before.attachments) != len(after.attachments)
@@ -1345,6 +1351,11 @@ class AuditCog(commands.Cog):
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+    def _is_auto_delete_channel(self, guild: discord.Guild, channel_id: Optional[int]) -> bool:
+        if channel_id is None:
+            return False
+        return str(channel_id) in self.bot.storage.get_auto_delete(guild.id)
+
     def _is_channel_blacklisted(
         self, guild: discord.Guild, channel_id: Optional[int]
     ) -> bool:

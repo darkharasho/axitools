@@ -55,11 +55,21 @@ def interaction(guild):
 
 
 @pytest.mark.asyncio
-async def test_member_message_is_deleted_with_self_removing_hint(env):
-    msg = message(env.verify, member(7))
+async def test_member_message_is_deleted_and_member_is_told_by_dm(env):
+    author = member(7)
+    msg = message(env.verify, author)
     await env.cog.on_message(msg)
     msg.delete.assert_awaited_once()
-    env.verify.send.assert_awaited_once()
+    author.send.assert_awaited_once_with(
+        f"Your message in <#{VERIFY}> was removed: use `/apikey add` to verify.")
+    env.verify.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_closed_dms_fall_back_to_self_removing_reply(env):
+    author = member(7)
+    author.send.side_effect = discord.Forbidden(MagicMock(status=403), "dms closed")
+    await env.cog.on_message(message(env.verify, author))
     args, kwargs = env.verify.send.call_args
     assert args[0] == "<@7>, use `/apikey add` to verify."
     assert kwargs["delete_after"] == 10
@@ -90,30 +100,33 @@ async def test_hint_is_rate_limited_per_member_but_every_message_is_deleted(env)
     for msg in msgs:
         await env.cog.on_message(msg)
         msg.delete.assert_awaited_once()
-    assert env.verify.send.await_count == 1
-    await env.cog.on_message(message(env.verify, member(8)))
-    assert env.verify.send.await_count == 2
+    assert author.send.await_count == 1
+    other = member(8)
+    await env.cog.on_message(message(env.verify, other))
+    other.send.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 async def test_system_messages_are_deleted_without_hint(env):
-    msg = message(env.verify, member(7), kind=discord.MessageType.pins_add)
+    author = member(7)
+    msg = message(env.verify, author, kind=discord.MessageType.pins_add)
     await env.cog.on_message(msg)
     msg.delete.assert_awaited_once()
-    env.verify.send.assert_not_awaited()
+    author.send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_already_deleted_message_still_hints_and_failure_does_not_raise(env):
-    msg = message(env.verify, member(7))
+    first, second = member(7), member(8)
+    msg = message(env.verify, first)
     msg.delete.side_effect = discord.NotFound(MagicMock(status=404), "gone")
     await env.cog.on_message(msg)
-    env.verify.send.assert_awaited_once()
+    first.send.assert_awaited_once()
 
-    msg = message(env.verify, member(8))
+    msg = message(env.verify, second)
     msg.delete.side_effect = discord.Forbidden(MagicMock(status=403), "no")
     await env.cog.on_message(msg)
-    assert env.verify.send.await_count == 1
+    second.send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -121,10 +134,11 @@ async def test_add_list_remove_commands_update_cache_and_storage(env):
     i = interaction(env.guild)
     await env.cog.add.callback(env.cog, i, env.other, "  ")
     assert env.storage.get_auto_delete(G)[str(OTHER)] == {"hint": None}
-    msg = message(env.other, member(7))
+    author = member(7)
+    msg = message(env.other, author)
     await env.cog.on_message(msg)
     msg.delete.assert_awaited_once()
-    assert env.other.send.call_args.args[0] == f"<@7>, {DEFAULT_HINT}"
+    assert author.send.call_args.args[0] == f"Your message in <#{OTHER}> was removed: {DEFAULT_HINT}"
 
     i = interaction(env.guild)
     await env.cog.list_channels.callback(env.cog, i)
