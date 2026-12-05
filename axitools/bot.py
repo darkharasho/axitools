@@ -79,6 +79,7 @@ class AxiToolsBot(commands.Bot):
         await self.load_extension("axitools.cogs.rss")
         await self.load_extension("axitools.cogs.comps")
         await self.load_extension("axitools.cogs.panels")
+        await self.load_extension("axitools.cogs.temp_voice")
         await self.load_extension("axitools.cogs.wvw_alliance")
         await self.load_extension("axitools.cogs.reset")
         await self.load_extension("axitools.cogs.streaming")

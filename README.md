@@ -163,6 +163,10 @@ Panels are messages the bot posts and keeps up to date for you (rules, event lis
 
 Migrating from MEE6: run `/panel import` on each MEE6 message, check the result, then delete the original MEE6 messages by hand and remove MEE6 from the server.
 
+## Temporary voice channels
+
+Join-to-create voice channels, replacing MEE6's temporary channels. Make a voice channel a hub with `/tempvoice add` (Manage Channels required). When someone joins a hub, the bot creates a voice channel in the same category, named from the hub's template (`{n}` becomes the lowest free number, e.g. `#{n} - defi・voice`), and moves them into it. The channel copies the hub's permissions, gives its opener View and Connect, and lets any roles added with `/tempvoice allow` connect. It is deleted as soon as it is empty. Other commands: `remove`, `disallow`, `list`. New channels default to a 99-user limit and 96 kbps (capped at the server's boost limit). Channels that empty while the bot is offline are cleaned up when it starts.
+
 ## Running the bot with PM2
 
 If you want the bot to stay online after reboots, PM2 can run the same module entry point that you use in development. Two key tips:

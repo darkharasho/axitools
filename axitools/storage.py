@@ -2390,6 +2390,38 @@ class StorageManager:
         path = self._guild_path(guild_id) / "panels.json"
         self._write_json(path, list(panels))
 
+    # ------------------------------------------------------------------
+    # Temporary voice channels
+    # ------------------------------------------------------------------
+    def get_temp_voice(self, guild_id: int) -> Dict[str, Any]:
+        """Return ``{"hubs": [...], "channels": {channel_id: {...}}}`` for a guild."""
+        path = self._guild_path(guild_id) / "temp_voice.json"
+        payload = self._read_json(path, {})
+        if not isinstance(payload, dict):
+            payload = {}
+        hubs = payload.get("hubs")
+        channels = payload.get("channels")
+        return {
+            "hubs": [h for h in hubs if isinstance(h, dict)] if isinstance(hubs, list) else [],
+            "channels": {str(k): v for k, v in channels.items() if isinstance(v, dict)}
+            if isinstance(channels, dict) else {},
+        }
+
+    def save_temp_voice(self, guild_id: int, data: Dict[str, Any]) -> None:
+        path = self._guild_path(guild_id) / "temp_voice.json"
+        self._write_json(path, {"hubs": list(data.get("hubs", [])),
+                                "channels": dict(data.get("channels", {}))})
+
+    def temp_voice_guild_ids(self) -> List[int]:
+        """Guild ids that have a temp_voice.json file."""
+        ids = []
+        for path in self.root.glob("guild_*/temp_voice.json"):
+            try:
+                ids.append(int(path.parent.name.removeprefix("guild_")))
+            except ValueError:
+                continue
+        return ids
+
     def panel_assets_dir(self, guild_id: int) -> Path:
         assets = self._guild_path(guild_id) / "panel_assets"
         assets.mkdir(exist_ok=True)
