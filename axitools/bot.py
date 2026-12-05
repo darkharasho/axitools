@@ -55,6 +55,9 @@ class AxiToolsBot(commands.Bot):
         self.tree.on_error = self.on_app_command_error
         self._global_sync_done = False
         self._synced_guilds: Set[int] = set()
+        # Startup fires guild_available for every guild at once; without this
+        # lock each one sees "not synced yet" and sends its own PUT.
+        self._sync_lock = asyncio.Lock()
         self._api_runner = None
         self._mcp = None
         self.bridge_queue = None
@@ -240,26 +243,28 @@ class AxiToolsBot(commands.Bot):
         await self._sync_guild_commands(guild)
 
     async def _sync_global_commands(self) -> None:
-        if self._global_sync_done:
-            return
-        try:
-            synced = await self.tree.sync()
-        except Exception:  # pragma: no cover - defensive logging
-            LOGGER.exception("Failed to sync global application commands")
-        else:
-            LOGGER.info("Synced %s global application commands", len(synced))
-            self._global_sync_done = True
+        async with self._sync_lock:
+            if self._global_sync_done:
+                return
+            try:
+                synced = await self.tree.sync()
+            except Exception:  # pragma: no cover - defensive logging
+                LOGGER.exception("Failed to sync global application commands")
+            else:
+                LOGGER.info("Synced %s global application commands", len(synced))
+                self._global_sync_done = True
 
     async def _sync_guild_commands(self, guild: discord.Guild) -> None:
-        if guild.id in self._synced_guilds:
-            return
-        try:
-            synced = await self.tree.sync(guild=guild)
-        except Exception:  # pragma: no cover - defensive logging
-            LOGGER.exception("Failed to sync application commands for guild %s", guild.id)
-        else:
-            LOGGER.info("Synced %s application commands for guild %s", len(synced), guild.id)
-            self._synced_guilds.add(guild.id)
+        async with self._sync_lock:
+            if guild.id in self._synced_guilds:
+                return
+            try:
+                synced = await self.tree.sync(guild=guild)
+            except Exception:  # pragma: no cover - defensive logging
+                LOGGER.exception("Failed to sync application commands for guild %s", guild.id)
+            else:
+                LOGGER.info("Synced %s application commands for guild %s", len(synced), guild.id)
+                self._synced_guilds.add(guild.id)
 
     # ------------------------------------------------------------------
     async def on_app_command_error(self, interaction: discord.Interaction, error: discord.app_commands.AppCommandError) -> None:
