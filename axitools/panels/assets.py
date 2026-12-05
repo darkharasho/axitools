@@ -49,13 +49,43 @@ def _blocked(addr: str) -> bool:
             or ip.is_multicast or ip.is_unspecified)
 
 
+class _PinnedResolver(aiohttp.abc.AbstractResolver):
+    """Resolves only the host we already vetted, to only the addresses that passed."""
+
+    def __init__(self, host: str, addrs: list[str]):
+        self._host = host.lower()
+        self._addrs = list(dict.fromkeys(addrs))
+
+    async def resolve(self, host, port=0, family=socket.AF_INET):
+        if host.lower() != self._host:
+            raise OSError(f"host {host} was not vetted")
+        return [
+            {
+                "hostname": host,
+                "host": addr,
+                "port": port,
+                "family": socket.AF_INET6 if ":" in addr else socket.AF_INET,
+                "proto": 0,
+                "flags": socket.AI_NUMERICHOST,
+            }
+            for addr in self._addrs
+        ]
+
+    async def close(self) -> None:
+        return None
+
+
 async def fetch_image(url: str, *, resolve=None, session_factory=aiohttp.ClientSession) -> bytes:
-    parts = urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
+    try:
+        parts = urlsplit(url)
+        hostname = parts.hostname
+    except ValueError:
+        raise PanelError(f"image URL is not valid: {url}") from None
+    if parts.scheme not in ("http", "https") or not hostname:
         raise PanelError(f"image URL must be http or https: {url}")
     resolver = resolve or _default_resolve
     try:
-        addrs = resolver(parts.hostname)
+        addrs = resolver(hostname)
         if inspect.isawaitable(addrs):
             addrs = await addrs
     except OSError:
@@ -66,8 +96,10 @@ async def fetch_image(url: str, *, resolve=None, session_factory=aiohttp.ClientS
         raise PanelError(f"image host is not allowed (private or reserved address): {url}")
 
     timeout = aiohttp.ClientTimeout(total=FETCH_TIMEOUT_SECONDS)
+    # Connect only to the addresses vetted above; the URL keeps the hostname so TLS/SNI stay correct.
+    connector = aiohttp.TCPConnector(resolver=_PinnedResolver(hostname, addrs))
     try:
-        async with session_factory(timeout=timeout) as session:
+        async with session_factory(timeout=timeout, connector=connector) as session:
             async with session.get(url, allow_redirects=False) as resp:
                 if 300 <= resp.status < 400:
                     raise PanelError(f"image URL redirects; give the final image URL: {url}")

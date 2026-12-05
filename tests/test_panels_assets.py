@@ -100,3 +100,36 @@ def test_store_path_blocks_bad_names(tmp_path, name):
         AssetStore(tmp_path).path(name)
     with pytest.raises(PanelError):
         AssetStore(tmp_path).exists(name)
+
+
+@pytest.mark.asyncio
+async def test_fetch_pins_connection_to_vetted_addresses(mock_aioresponse):
+    import aiohttp
+    seen = {}
+
+    def factory(**kwargs):
+        seen.update(kwargs)
+        return aiohttp.ClientSession(**kwargs)
+
+    mock_aioresponse.get("https://cdn.example/a.png", body=PNG)
+    await fetch_image("https://cdn.example/a.png", resolve=PUBLIC, session_factory=factory)
+    resolver = seen["connector"]._resolver
+    found = await resolver.resolve("cdn.example", 443)
+    assert [r["host"] for r in found] == ["93.184.216.34"]
+    assert found[0]["hostname"] == "cdn.example"
+    with pytest.raises(OSError):
+        await resolver.resolve("evil.example", 443)
+
+
+@pytest.mark.asyncio
+async def test_pinned_resolver_never_does_its_own_lookup():
+    from axitools.panels.assets import _PinnedResolver
+    r = _PinnedResolver("Cdn.Example", ["93.184.216.34", "2606:2800::1", "93.184.216.34"])
+    found = await r.resolve("cdn.example", 80)
+    assert [x["host"] for x in found] == ["93.184.216.34", "2606:2800::1"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_bad_url_is_panel_error():
+    with pytest.raises(PanelError):
+        await fetch_image("http://[::1/a.png")
