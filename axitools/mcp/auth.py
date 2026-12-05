@@ -27,6 +27,7 @@ from mcp.server.auth.provider import (
     AccessToken,
     AuthorizationCode,
     AuthorizationParams,
+    AuthorizeError,
     OAuthAuthorizationServerProvider,
     RefreshToken,
     TokenError,
@@ -43,6 +44,7 @@ DISCORD_AUTHORIZE_URL = "https://discord.com/oauth2/authorize"
 DISCORD_TOKEN_URL = "https://discord.com/api/oauth2/token"
 DISCORD_ME_URL = "https://discord.com/api/users/@me"
 CALLBACK_PATH = "/oauth/discord/callback"
+MCP_PATH = "/mcp"
 CONSENT_PATH = "/oauth/consent"
 COOKIE_PATH = "/oauth"
 COOKIE_MAX_AGE = 600
@@ -115,6 +117,9 @@ class DiscordOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, R
         self._client_secret = client_secret
         self.public_url = public_url.rstrip("/")
         self.callback_url = f"{self.public_url}{CALLBACK_PATH}"
+        # The one RFC 8707 resource we issue tokens for. Every token is for
+        # this resource, so it is not stored per token.
+        self.resource_url = f"{self.public_url}{MCP_PATH}"
 
     # Clients -------------------------------------------------------------
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
@@ -128,6 +133,8 @@ class DiscordOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, R
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
         # Clients register themselves, so the user must approve this client
         # on our consent page before we forward them to Discord.
+        if params.resource is not None and params.resource.rstrip("/") != self.resource_url:
+            raise AuthorizeError(error="invalid_target", error_description="Unknown resource.")
         state = secrets.token_urlsafe(32)
         pending = json.dumps({"client_id": client.client_id, "params": params.model_dump_json()})
         await asyncio.to_thread(self.store.put_pending, state, pending, time.time() + PENDING_TTL)
@@ -398,6 +405,7 @@ class DiscordOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, R
             client_id=row.client_id,
             scopes=row.scopes,
             expires_at=int(row.expires_at),
+            resource=self.resource_url,
             subject=str(row.user_id),
         )
 

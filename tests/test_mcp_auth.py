@@ -455,3 +455,25 @@ async def test_revoke_token(store, mock_aioresponse):
     await provider.revoke_token(rt)
     assert await provider.load_refresh_token(client, tokens.refresh_token) is None
     await provider.revoke_token(rt)  # already revoked: no error
+
+
+async def test_tokens_are_for_the_mcp_resource(store, mock_aioresponse):
+    provider = make_provider(store)
+    _, tokens = await get_tokens(provider, mock_aioresponse)
+    loaded = await provider.load_access_token(tokens.access_token)
+    assert loaded.resource == f"{PUBLIC}/mcp"
+
+
+async def test_authorize_resource_must_be_ours(store):
+    from mcp.server.auth.provider import AuthorizeError
+
+    provider = make_provider(store)
+    for ok in (None, f"{PUBLIC}/mcp", f"{PUBLIC}/mcp/"):
+        params = make_params()
+        params.resource = ok
+        assert (await provider.authorize(make_client(), params)).startswith(f"{PUBLIC}/oauth/consent?")
+    params = make_params()
+    params.resource = "https://other.example/mcp"
+    with pytest.raises(AuthorizeError) as exc:
+        await provider.authorize(make_client(), params)
+    assert exc.value.error == "invalid_target"

@@ -16,6 +16,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from .api.server import start_api
+from .mcp.server import start_mcp
 from .remote_config import REFRESH_SECONDS, RemoteConfig, refuse_if_revoked
 from .storage import DEFAULT_STORAGE_ROOT, GuildConfig, StorageManager
 
@@ -55,6 +56,7 @@ class AxiToolsBot(commands.Bot):
         self._global_sync_done = False
         self._synced_guilds: Set[int] = set()
         self._api_runner = None
+        self._mcp = None
         self.bridge_queue = None
         self.emoji_registry: dict = {}
         self._emoji_registry_last_attempt: float | None = None
@@ -106,6 +108,10 @@ class AxiToolsBot(commands.Bot):
             self._api_runner = await start_api(self)
         except OSError as exc:
             LOGGER.warning("AxiTools API failed to start: %s", exc)
+        try:
+            self._mcp = await start_mcp(self)
+        except OSError as exc:
+            LOGGER.warning("AxiTools MCP failed to start: %s", exc)
 
     async def refresh_emoji_registry(self) -> int:
         """Re-fetch application emoji from Discord and rebuild the registry.
@@ -194,6 +200,9 @@ class AxiToolsBot(commands.Bot):
         if self._policy_task is not None:
             self._policy_task.cancel()
             self._policy_task = None
+        if self._mcp is not None:
+            await self._mcp.stop()
+            self._mcp = None
         if self._api_runner is not None:
             await self._api_runner.cleanup()
             self._api_runner = None
