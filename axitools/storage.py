@@ -2422,6 +2422,22 @@ class StorageManager:
                 continue
         return ids
 
+    # ------------------------------------------------------------------
+    # Auto-delete channels
+    # ------------------------------------------------------------------
+    def get_auto_delete(self, guild_id: int) -> Dict[str, Dict[str, Any]]:
+        """Return ``{channel_id: {"hint": str | None}}`` for a guild."""
+        path = self._guild_path(guild_id) / "auto_delete.json"
+        payload = self._read_json(path, {})
+        channels = payload.get("channels") if isinstance(payload, dict) else None
+        if not isinstance(channels, dict):
+            return {}
+        return {str(k): v for k, v in channels.items() if isinstance(v, dict)}
+
+    def save_auto_delete(self, guild_id: int, channels: Dict[str, Dict[str, Any]]) -> None:
+        path = self._guild_path(guild_id) / "auto_delete.json"
+        self._write_json(path, {"channels": dict(channels)})
+
     def panel_assets_dir(self, guild_id: int) -> Path:
         assets = self._guild_path(guild_id) / "panel_assets"
         assets.mkdir(exist_ok=True)

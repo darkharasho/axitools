@@ -167,6 +167,10 @@ Migrating from MEE6: run `/panel import` on each MEE6 message, check the result,
 
 Join-to-create voice channels, replacing MEE6's temporary channels. Make a voice channel a hub with `/tempvoice add` (Manage Channels required). When someone joins a hub, the bot creates a voice channel in the same category, named from the hub's template (`{n}` becomes the lowest free number, e.g. `#{n} - defi・voice`), and moves them into it. The channel copies the hub's permissions, gives its opener View and Connect, and lets any roles added with `/tempvoice allow` connect. It is deleted as soon as it is empty. Other commands: `remove`, `disallow`, `list`. New channels default to a 99-user limit and 96 kbps (capped at the server's boost limit). Channels that empty while the bot is offline are cleaned up when it starts.
 
+## Auto-delete channels
+
+Keeps a channel clean, replacing MEE6's message auto-delete. `/autodelete add #channel` (Manage Messages required) makes the bot remove every message members post there as soon as it arrives, so a verify channel only holds its instructions and an API key pasted as a plain message isn't left readable. Bots and members with Manage Messages are not affected. The member gets a short reply (set with `hint`, e.g. "use `/apikey add` to verify") that removes itself after 10 seconds. Other commands: `remove`, `list`.
+
 ## Running the bot with PM2
 
 If you want the bot to stay online after reboots, PM2 can run the same module entry point that you use in development. Two key tips:
